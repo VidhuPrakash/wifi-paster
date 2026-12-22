@@ -11,6 +11,10 @@ pub struct Clip {
 pub trait ClipboardBackend: Send {
     fn read(&mut self) -> Option<Clip>;
     fn write(&mut self, text: &str) -> Result<()>;
+    /// False once the clipboard cannot come back without a restart.
+    fn alive(&self) -> bool {
+        true
+    }
 }
 
 /// Clipboard backed by a file, for tests and two instances on one machine.
@@ -24,7 +28,10 @@ impl FakeClipboard {
 
 impl ClipboardBackend for FakeClipboard {
     fn read(&mut self) -> Option<Clip> {
-        std::fs::read_to_string(&self.0).ok().map(|text| Clip { text, secret: false })
+        std::fs::read_to_string(&self.0).ok().map(|text| Clip {
+            text,
+            secret: false,
+        })
     }
     fn write(&mut self, text: &str) -> Result<()> {
         // rename, so a reader never sees a half-written file
@@ -41,22 +48,74 @@ const SECRET_MARKS: [&str; 3] = [
     "org.nspasteboard.ConcealedType",
 ];
 
-pub struct SystemClipboard(ClipboardContext);
+/// If the marks cannot be read, assume secret.
+fn is_secret(formats: Option<Vec<String>>) -> bool {
+    formats.is_none_or(|f| f.iter().any(|f| SECRET_MARKS.contains(&f.as_str())))
+}
+
+pub struct SystemClipboard {
+    context: ClipboardContext,
+    failures: u32,
+    dead: bool,
+}
+
+/// About 30 seconds of polling.
+const RECONNECT_AFTER: u32 = 300;
+
+fn open() -> Result<ClipboardContext> {
+    ClipboardContext::new().map_err(|e| anyhow!("clipboard: {e}"))
+}
 
 impl SystemClipboard {
     pub fn new() -> Result<Self> {
-        ClipboardContext::new().map(SystemClipboard).map_err(|e| anyhow!("clipboard: {e}"))
+        Ok(SystemClipboard {
+            context: open()?,
+            failures: 0,
+            dead: false,
+        })
     }
 }
 
 impl ClipboardBackend for SystemClipboard {
     fn read(&mut self) -> Option<Clip> {
-        let text = self.0.get_text().ok().filter(|t| !t.is_empty())?;
-        let formats = self.0.available_formats().unwrap_or_default();
-        let secret = formats.iter().any(|f| SECRET_MARKS.contains(&f.as_str()));
-        Some(Clip { text, secret })
+        let text = self.context.get_text();
+        let formats = self.context.available_formats().ok();
+        if text.is_err() && formats.is_none() {
+            self.failures += 1;
+            if self.failures >= RECONNECT_AFTER {
+                self.failures = 0;
+                match open() {
+                    Ok(context) => self.context = context,
+                    Err(_) => self.dead = true,
+                }
+            }
+            return None;
+        }
+        self.failures = 0;
+        let text = text.ok().filter(|t| !t.is_empty())?;
+        Some(Clip {
+            text,
+            secret: is_secret(formats),
+        })
     }
     fn write(&mut self, text: &str) -> Result<()> {
-        self.0.set_text(text.to_owned()).map_err(|e| anyhow!("clipboard: {e}"))
+        self.context
+            .set_text(text.to_owned())
+            .map_err(|e| anyhow!("clipboard: {e}"))
+    }
+    fn alive(&self) -> bool {
+        !self.dead
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unreadable_marks_count_as_secret() {
+        assert!(is_secret(None));
+        assert!(is_secret(Some(vec!["x-kde-passwordManagerHint".into()])));
+        assert!(!is_secret(Some(vec!["UTF8_STRING".into()])));
     }
 }

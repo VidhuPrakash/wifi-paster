@@ -28,7 +28,10 @@ fn env(key: &str) -> Option<String> {
 }
 
 fn home() -> Result<PathBuf> {
-    env("HOME").or_else(|| env("USERPROFILE")).map(PathBuf::from).context("no home folder")
+    env("HOME")
+        .or_else(|| env("USERPROFILE"))
+        .map(PathBuf::from)
+        .context("no home folder")
 }
 
 fn config_dir() -> Result<PathBuf> {
@@ -45,7 +48,9 @@ fn config_dir() -> Result<PathBuf> {
 }
 
 fn port() -> Result<u16> {
-    env("WP_PORT").map_or(Ok(47823), |p| p.parse().context("WP_PORT is not a port number"))
+    env("WP_PORT").map_or(Ok(47823), |p| {
+        p.parse().context("WP_PORT is not a port number")
+    })
 }
 
 fn name() -> String {
@@ -61,7 +66,10 @@ fn name() -> String {
 fn running() -> Result<bool> {
     let dir = config_dir()?;
     fs::create_dir_all(&dir)?;
-    let lock = fs::File::options().create(true).append(true).open(dir.join("lock"))?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(dir.join("lock"))?;
     Ok(lock.try_lock().is_err())
 }
 
@@ -79,12 +87,19 @@ fn wait_until(want: bool) -> Result<bool> {
 fn run() -> Result<()> {
     let dir = config_dir()?;
     fs::create_dir_all(&dir)?;
-    let lock = fs::File::options().create(true).append(true).open(dir.join("lock"))?;
+    let lock = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(dir.join("lock"))?;
     lock.try_lock().map_err(|_| anyhow!("already running"))?;
     fs::write(dir.join("pid"), std::process::id().to_string())?;
+    let ready = dir.join("ready");
     let fake = env("WP_CLIPBOARD");
     let clipboard: Box<dyn ClipboardBackend> = match &fake {
-        Some(v) => Box::new(FakeClipboard::new(v.strip_prefix("fake:").context("WP_CLIPBOARD must be fake:PATH")?)),
+        Some(v) => Box::new(FakeClipboard::new(
+            v.strip_prefix("fake:")
+                .context("WP_CLIPBOARD must be fake:PATH")?,
+        )),
         None => Box::new(SystemClipboard::new()?),
     };
     let service = Service::start(Config {
@@ -98,6 +113,7 @@ fn run() -> Result<()> {
         discovery: fake.is_none(),
         config_dir: dir,
     })?;
+    fs::write(ready, "")?;
     service.wait();
     Ok(())
 }
@@ -109,17 +125,28 @@ fn start() -> Result<()> {
     }
     let exe = std::env::current_exe()?;
     let log = config_dir()?.join("log");
+    // Written by the service once its port and clipboard are open.
+    let ready = config_dir()?.join("ready");
+    let _ = fs::remove_file(&ready);
     if env("WP_NO_AUTOSTART").is_some() {
         let out = fs::File::create(&log)?;
         let mut command = Command::new(exe);
-        command.arg("run").stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+        command
+            .arg("run")
+            .stdin(Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(out);
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         command.spawn()?;
     } else {
         autostart::enable(&exe)?;
     }
-    if !wait_until(true)? {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !ready.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !ready.exists() || !running()? {
         let why = fs::read_to_string(&log).unwrap_or_default();
         bail!("did not start. {why}(on Linux see: journalctl --user -u wifipaster)");
     }
@@ -134,7 +161,9 @@ fn stop() -> Result<()> {
     if running()? {
         let pid = fs::read_to_string(config_dir()?.join("pid"))?;
         let status = if cfg!(windows) {
-            Command::new("taskkill").args(["/F", "/PID", pid.trim()]).status()?
+            Command::new("taskkill")
+                .args(["/F", "/PID", pid.trim()])
+                .status()?
         } else {
             Command::new("kill").arg(pid.trim()).status()?
         };
@@ -174,7 +203,11 @@ fn join(code: &str, ip: Option<&str>) -> Result<()> {
     let targets: Vec<SocketAddr> = match ip {
         Some(ip) => vec![ip
             .parse()
-            .or_else(|_| format!("{ip}:{}", port()?).parse().map_err(anyhow::Error::from))
+            .or_else(|_| {
+                format!("{ip}:{}", port()?)
+                    .parse()
+                    .map_err(anyhow::Error::from)
+            })
             .context("--ip must look like 192.168.1.20")?],
         None => discovery::find(Duration::from_secs(3))?,
     };
@@ -192,13 +225,18 @@ fn join(code: &str, ip: Option<&str>) -> Result<()> {
 }
 
 fn send(args: &[String]) -> Result<()> {
-    let [paths @ .., flag, to] = args else { bail!("usage: send FILE... --to NAME") };
+    let [paths @ .., flag, to] = args else {
+        bail!("usage: send FILE... --to NAME")
+    };
     if flag != "--to" || paths.is_empty() {
         bail!("usage: send FILE... --to NAME");
     }
     let dir = config_dir()?;
     let me = Identity::load_or_create(&dir)?;
-    let peer = load_peers(&dir).into_iter().find(|p| &p.name == to).with_context(|| format!("no paired device {to:?}"))?;
+    let peer = load_peers(&dir)
+        .into_iter()
+        .find(|p| &p.name == to)
+        .with_context(|| format!("no paired device {to:?}"))?;
     let addr = peer.addr.context("no address known for that device yet")?;
     let mut session = link::connect(&me, &peer, addr)?;
     session.set_timeout(Duration::from_secs(60))?;

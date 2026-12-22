@@ -20,6 +20,15 @@ pub struct SyncState {
     current: String,
 }
 
+/// A peer claiming to be further ahead than this is ignored.
+const MAX_SKEW: u64 = 24 * 60 * 60 * 1000;
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 fn hash(text: &str) -> blake3::Hash {
     blake3::hash(text.replace("\r\n", "\n").as_bytes())
 }
@@ -32,6 +41,30 @@ impl SyncState {
             seen: initial.map(|c| hash(&c.text)),
             current: initial.map(|c| c.text.clone()).unwrap_or_default(),
         }
+    }
+
+    /// Counter of the newest update this device knows.
+    pub fn counter(&self) -> u64 {
+        self.stamp.0
+    }
+
+    /// Treat `text` as already on the clipboard, so it is not sent out.
+    pub fn ignore(&mut self, text: &str) {
+        self.seen = Some(hash(text));
+    }
+
+    /// A peer refused `u` because its clock is ahead. Re-stamp it, if it is still what we hold.
+    pub fn catch_up(&mut self, theirs: u64, u: &Update) -> Option<Update> {
+        if self.current != u.text || theirs > now() + MAX_SKEW {
+            return None;
+        }
+        let counter = theirs.max(self.stamp.0) + 1;
+        self.stamp = (counter, self.device);
+        Some(Update {
+            counter,
+            device: self.device,
+            text: u.text.clone(),
+        })
     }
 
     pub fn current(&self) -> &str {
@@ -49,16 +82,22 @@ impl SyncState {
             return None;
         }
         // Wall clock keeps the counter ahead after a restart.
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        let counter = now.max(self.stamp.0.saturating_add(1));
+        let counter = now().max(self.stamp.0.saturating_add(1));
         self.stamp = (counter, self.device);
         self.current = clip.text.clone();
-        Some(Update { counter, device: self.device, text: clip.text.clone() })
+        Some(Update {
+            counter,
+            device: self.device,
+            text: clip.text.clone(),
+        })
     }
 
     /// An update from a peer. Returns what to put on the clipboard, if anything.
     pub fn remote(&mut self, u: Update) -> Option<String> {
-        if u.text.len() > MAX_TEXT || (u.counter, u.device) <= self.stamp {
+        if u.text.len() > MAX_TEXT
+            || u.counter > now() + MAX_SKEW
+            || (u.counter, u.device) <= self.stamp
+        {
             return None;
         }
         self.stamp = (u.counter, u.device);

@@ -36,7 +36,10 @@ impl Identity {
         if bytes.len() != 64 {
             bail!("damaged key file");
         }
-        Ok(Identity { private: bytes[..32].to_vec(), public: bytes[32..].try_into()? })
+        Ok(Identity {
+            private: bytes[..32].to_vec(),
+            public: bytes[32..].try_into()?,
+        })
     }
 }
 
@@ -55,22 +58,58 @@ pub fn load_peers(dir: &Path) -> Vec<Peer> {
         .unwrap_or_default()
 }
 
-fn store(dir: &Path, peers: &[Peer]) -> Result<()> {
-    write_private(&dir.join("peers.json"), &serde_json::to_vec_pretty(peers)?)
+/// Change the device list. Locked, so the service and the terminal cannot undo each other.
+fn update<T>(dir: &Path, change: impl FnOnce(&mut Vec<Peer>) -> T) -> Result<T> {
+    let lock = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(dir.join("peers.lock"))?;
+    lock.lock()?;
+    let mut peers = load_peers(dir);
+    let out = change(&mut peers);
+    write_private(&dir.join("peers.json"), &serde_json::to_vec_pretty(&peers)?)?;
+    Ok(out)
 }
 
-pub fn save_peer(dir: &Path, peer: &Peer) -> Result<()> {
-    let mut peers = load_peers(dir);
-    peers.retain(|p| p.id != peer.id);
-    peers.push(peer.clone());
-    store(dir, &peers)
+/// Add or replace a device. Returns the name it was saved under, unique on this machine.
+pub fn save_peer(dir: &Path, peer: &Peer) -> Result<String> {
+    update(dir, |peers| {
+        peers.retain(|p| p.id != peer.id);
+        let mut name = peer.name.clone();
+        let mut n = 1;
+        while peers.iter().any(|p| p.name == name) {
+            n += 1;
+            name = format!("{}-{n}", peer.name);
+        }
+        peers.push(Peer {
+            name: name.clone(),
+            ..peer.clone()
+        });
+        name
+    })
+}
+
+/// Remember a new address for a device that is still paired.
+pub fn set_address(dir: &Path, id: &DeviceId, addr: SocketAddr) -> Result<()> {
+    if load_peers(dir)
+        .iter()
+        .any(|p| &p.id == id && p.addr != Some(addr))
+    {
+        update(dir, |peers| {
+            peers
+                .iter_mut()
+                .filter(|p| &p.id == id)
+                .for_each(|p| p.addr = Some(addr))
+        })?;
+    }
+    Ok(())
 }
 
 /// Remove by name. Returns false if there is no such device.
 pub fn remove_peer(dir: &Path, name: &str) -> Result<bool> {
-    let mut peers = load_peers(dir);
-    let before = peers.len();
-    peers.retain(|p| p.name != name);
-    store(dir, &peers)?;
-    Ok(peers.len() != before)
+    update(dir, |peers| {
+        let before = peers.len();
+        peers.retain(|p| p.name != name);
+        peers.len() != before
+    })
 }

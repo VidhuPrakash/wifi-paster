@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn call(program: &str, args: &[&str]) -> Result<()> {
-    let status = Command::new(program).args(args).status().with_context(|| program.to_string())?;
+    let status = Command::new(program)
+        .args(args)
+        .status()
+        .with_context(|| program.to_string())?;
     if !status.success() {
         bail!("`{program} {}` failed", args.join(" "));
     }
@@ -35,7 +38,10 @@ pub fn enable(exe: &Path) -> Result<()> {
 #[cfg(target_os = "linux")]
 pub fn disable() -> Result<()> {
     if unit()?.exists() {
-        call("systemctl", &["--user", "disable", "--now", "wifipaster.service"])?;
+        call(
+            "systemctl",
+            &["--user", "disable", "--now", "wifipaster.service"],
+        )?;
     }
     Ok(())
 }
@@ -49,7 +55,11 @@ fn plist() -> Result<PathBuf> {
 pub fn enable(exe: &Path) -> Result<()> {
     let path = plist()?;
     std::fs::create_dir_all(path.parent().context("bad plist path")?)?;
-    let exe = exe.display().to_string().replace('&', "&amp;").replace('<', "&lt;");
+    let exe = exe
+        .display()
+        .to_string()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;");
     let text = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
          <key>Label</key><string>wifipaster</string>\
@@ -73,13 +83,29 @@ pub fn disable() -> Result<()> {
 #[cfg(windows)]
 pub fn enable(exe: &Path) -> Result<()> {
     let run = format!("\"{}\" run", exe.display());
-    call("schtasks", &["/Create", "/F", "/SC", "ONLOGON", "/TN", "wifipaster", "/TR", &run])?;
+    call(
+        "schtasks",
+        &[
+            "/Create",
+            "/F",
+            "/SC",
+            "ONLOGON",
+            "/TN",
+            "wifipaster",
+            "/TR",
+            &run,
+        ],
+    )?;
     call("schtasks", &["/Run", "/TN", "wifipaster"])
 }
 
 #[cfg(windows)]
 pub fn disable() -> Result<()> {
-    if Command::new("schtasks").args(["/Query", "/TN", "wifipaster"]).status()?.success() {
+    if Command::new("schtasks")
+        .args(["/Query", "/TN", "wifipaster"])
+        .status()?
+        .success()
+    {
         call("schtasks", &["/Delete", "/F", "/TN", "wifipaster"])?;
     }
     Ok(())

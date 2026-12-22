@@ -15,4 +15,5 @@ serde_json = "1.0.157"
 snow = { version = "0.10.3", features = ["ring-accelerated"] }
 
 [dev-dependencies]
+anyhow = "1.0.105"
 tempfile = "3.27.0"

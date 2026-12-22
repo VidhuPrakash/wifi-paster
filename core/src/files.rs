@@ -21,7 +21,9 @@ pub fn safe_path(root: &Path, rel: &str) -> Option<PathBuf> {
         if part.is_empty()
             || reserved
             || part.ends_with(['.', ' '])
-            || part.chars().any(|c| c.is_control() || "<>:\"\\|?*".contains(c))
+            || part
+                .chars()
+                .any(|c| c.is_control() || "<>:\"\\|?*".contains(c))
         {
             return None;
         }
@@ -46,11 +48,20 @@ fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
 fn walk(path: &Path, rel: String, out: &mut Vec<(Entry, PathBuf)>) -> Result<()> {
     let meta = fs::symlink_metadata(path).with_context(|| path.display().to_string())?;
     if meta.is_file() {
-        out.push((Entry { path: rel, size: meta.len() }, path.to_owned()));
+        out.push((
+            Entry {
+                path: rel,
+                size: meta.len(),
+            },
+            path.to_owned(),
+        ));
     } else if meta.is_dir() {
         for item in fs::read_dir(path)? {
             let item = item?;
-            let name = item.file_name().into_string().map_err(|n| anyhow!("unreadable name {n:?}"))?;
+            let name = item
+                .file_name()
+                .into_string()
+                .map_err(|n| anyhow!("unreadable name {n:?}"))?;
             walk(&item.path(), format!("{rel}/{name}"), out)?;
         }
     }
@@ -63,7 +74,10 @@ pub fn send_files(s: &mut Session, paths: &[PathBuf], progress: Progress) -> Res
     let mut names = HashSet::new();
     for path in paths {
         let path = fs::canonicalize(path).with_context(|| path.display().to_string())?;
-        let name = path.file_name().and_then(|n| n.to_str()).context("path has no usable name")?;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("path has no usable name")?;
         let name = free_name(name, |c| names.contains(c));
         names.insert(name.clone());
         walk(&path, name, &mut list)?;
@@ -71,7 +85,9 @@ pub fn send_files(s: &mut Session, paths: &[PathBuf], progress: Progress) -> Res
     if list.is_empty() {
         bail!("nothing to send");
     }
-    s.send(&Message::Offer { files: list.iter().map(|(e, _)| e.clone()).collect() })?;
+    s.send(&Message::Offer {
+        files: list.iter().map(|(e, _)| e.clone()).collect(),
+    })?;
     if !matches!(s.recv()?, Message::Accept) {
         bail!("the other device declined");
     }
@@ -95,7 +111,10 @@ pub fn send_files(s: &mut Session, paths: &[PathBuf], progress: Progress) -> Res
         }
         s.write_frame(hash.finalize().as_bytes())?;
     }
-    if !matches!(s.recv().context("the other device did not confirm")?, Message::Done) {
+    if !matches!(
+        s.recv().context("the other device did not confirm")?,
+        Message::Done
+    ) {
         bail!("transfer failed");
     }
     Ok(())
@@ -110,7 +129,13 @@ impl Drop for Staging {
 }
 
 /// Handle an offer already read from `s`. Nothing appears in `dest` unless every file verifies.
-pub fn receive_files(s: &mut Session, files: Vec<Entry>, dest: &Path, accept: bool, progress: Progress) -> Result<Vec<PathBuf>> {
+pub fn receive_files(
+    s: &mut Session,
+    files: Vec<Entry>,
+    dest: &Path,
+    accept: bool,
+    progress: Progress,
+) -> Result<Vec<PathBuf>> {
     if !accept {
         s.send(&Message::Decline)?;
         return Ok(Vec::new());
@@ -118,10 +143,16 @@ pub fn receive_files(s: &mut Session, files: Vec<Entry>, dest: &Path, accept: bo
     fs::create_dir_all(dest)?;
     let mut id = [0; 8];
     getrandom::fill(&mut id).map_err(|e| anyhow!("random: {e}"))?;
-    let staging = Staging(dest.join(format!(".wifipaster-{}.part", data_encoding::HEXLOWER.encode(&id))));
+    let staging = Staging(dest.join(format!(
+        ".wifipaster-{}.part",
+        data_encoding::HEXLOWER.encode(&id)
+    )));
     let targets = files
         .iter()
-        .map(|e| safe_path(&staging.0, &e.path).with_context(|| format!("refused file name {:?}", e.path)))
+        .map(|e| {
+            safe_path(&staging.0, &e.path)
+                .with_context(|| format!("refused file name {:?}", e.path))
+        })
         .collect::<Result<Vec<_>>>()?;
     let total = files.iter().fold(0u64, |a, e| a.saturating_add(e.size));
     fs::create_dir(&staging.0)?;
@@ -130,7 +161,10 @@ pub fn receive_files(s: &mut Session, files: Vec<Entry>, dest: &Path, accept: bo
     let mut done = 0;
     for (entry, target) in files.iter().zip(targets) {
         fs::create_dir_all(target.parent().context("bad path")?)?;
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)?;
         let mut hash = blake3::Hasher::new();
         let mut left = entry.size;
         while left > 0 {
@@ -149,11 +183,16 @@ pub fn receive_files(s: &mut Session, files: Vec<Entry>, dest: &Path, accept: bo
         }
     }
 
+    // One transfer at a time picks names, so two cannot choose the same free one.
+    static NAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _naming = NAMING.lock().unwrap_or_else(|e| e.into_inner());
     let mut saved = Vec::new();
     for item in fs::read_dir(&staging.0)? {
         let item = item?;
-        let name = item.file_name().into_string().map_err(|_| anyhow!("unreadable name"))?;
-        // ponytail: check then rename; two transfers finishing in the same instant could collide.
+        let name = item
+            .file_name()
+            .into_string()
+            .map_err(|_| anyhow!("unreadable name"))?;
         let free = free_name(&name, |c| fs::symlink_metadata(dest.join(c)).is_ok());
         fs::rename(item.path(), dest.join(&free))?;
         saved.push(dest.join(free));

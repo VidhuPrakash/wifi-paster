@@ -28,15 +28,24 @@ fn sessions() -> (Session, Session) {
     (client, server.join().unwrap())
 }
 
-fn receive(mut s: Session, dest: PathBuf, ok: bool) -> thread::JoinHandle<anyhow::Result<Vec<PathBuf>>> {
+fn receive(
+    mut s: Session,
+    dest: PathBuf,
+    ok: bool,
+) -> thread::JoinHandle<anyhow::Result<Vec<PathBuf>>> {
     thread::spawn(move || {
-        let Message::Offer { files } = s.recv()? else { anyhow::bail!("no offer") };
+        let Message::Offer { files } = s.recv()? else {
+            anyhow::bail!("no offer")
+        };
         receive_files(&mut s, files, &dest, ok, &mut |_, _| {})
     })
 }
 
 fn listing(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let mut v: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
     v.sort();
     v
 }
@@ -44,10 +53,25 @@ fn listing(dir: &Path) -> Vec<String> {
 #[test]
 fn hostile_names_are_refused() {
     let root = Path::new("/tmp/root");
-    for bad in ["../x", "a/../../x", "/etc/passwd", "CON.txt", "lpt1", "a\\b", "c:x", "", "a//b", "dot.", "."] {
+    for bad in [
+        "../x",
+        "a/../../x",
+        "/etc/passwd",
+        "CON.txt",
+        "lpt1",
+        "a\\b",
+        "c:x",
+        "",
+        "a//b",
+        "dot.",
+        ".",
+    ] {
         assert!(safe_path(root, bad).is_none(), "{bad}");
     }
-    assert_eq!(safe_path(root, "dir/a b.txt"), Some(root.join("dir").join("a b.txt")));
+    assert_eq!(
+        safe_path(root, "dir/a b.txt"),
+        Some(root.join("dir").join("a b.txt"))
+    );
 }
 
 #[test]
@@ -63,12 +87,23 @@ fn large_and_many_small_files_arrive_intact_without_overwriting() {
 
     let (mut c, s) = sessions();
     let server = receive(s, dest.path().to_owned(), true);
-    send_files(&mut c, &[src.path().join("a.txt"), src.path().join("many")], &mut |_, _| {}).unwrap();
+    send_files(
+        &mut c,
+        &[src.path().join("a.txt"), src.path().join("many")],
+        &mut |_, _| {},
+    )
+    .unwrap();
     server.join().unwrap().unwrap();
 
-    assert_eq!(fs::read_to_string(dest.path().join("a.txt")).unwrap(), "keep me");
+    assert_eq!(
+        fs::read_to_string(dest.path().join("a.txt")).unwrap(),
+        "keep me"
+    );
     assert_eq!(fs::read(dest.path().join("a (1).txt")).unwrap(), big);
-    assert_eq!(fs::read_to_string(dest.path().join("many/sub/499")).unwrap(), "499");
+    assert_eq!(
+        fs::read_to_string(dest.path().join("many/sub/499")).unwrap(),
+        "499"
+    );
     assert_eq!(listing(dest.path()), ["a (1).txt", "a.txt", "many"]);
 }
 
@@ -77,7 +112,13 @@ fn cut_connection_leaves_nothing_behind() {
     let dest = tempfile::tempdir().unwrap();
     let (mut c, s) = sessions();
     let server = receive(s, dest.path().to_owned(), true);
-    c.send(&Message::Offer { files: vec![Entry { path: "f".into(), size: 1_000_000 }] }).unwrap();
+    c.send(&Message::Offer {
+        files: vec![Entry {
+            path: "f".into(),
+            size: 1_000_000,
+        }],
+    })
+    .unwrap();
     assert!(matches!(c.recv().unwrap(), Message::Accept));
     c.write_frame(&[7; 1000]).unwrap();
     drop(c);

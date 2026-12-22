@@ -1,5 +1,5 @@
 //! Encrypted connections. Pairing uses a one-time code; later sessions use pinned keys.
-use crate::identity::{load_peers, save_peer, write_private, Identity, Peer};
+use crate::identity::{load_peers, save_peer, set_address, write_private, Identity, Peer};
 use crate::sync::Update;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -24,12 +24,21 @@ pub struct Entry {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Message {
-    Hello { name: String, port: u16 },
+    Hello {
+        name: String,
+        port: u16,
+    },
     Clip(Update),
-    Offer { files: Vec<Entry> },
+    Offer {
+        files: Vec<Entry>,
+    },
     Accept,
     Decline,
     Done,
+    /// The update was older than what the receiver holds.
+    Behind {
+        counter: u64,
+    },
 }
 
 pub struct Session {
@@ -64,9 +73,19 @@ fn handshake(mut s: TcpStream, mut hs: snow::HandshakeState) -> Result<(Session,
             hs.read_message(&data, &mut buf)?;
         }
     }
-    let remote = hs.get_remote_static().context("no remote key")?.try_into()?;
+    let remote = hs
+        .get_remote_static()
+        .context("no remote key")?
+        .try_into()?;
     let noise = hs.into_transport_mode()?;
-    Ok((Session { stream: s, noise, buf }, remote))
+    Ok((
+        Session {
+            stream: s,
+            noise,
+            buf,
+        },
+        remote,
+    ))
 }
 
 impl Session {
@@ -110,7 +129,9 @@ impl Session {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Create a one-time code that `accept` will honour until it expires.
@@ -119,7 +140,10 @@ pub fn new_pairing_code(dir: &Path, ttl: Duration) -> Result<String> {
     let mut raw = [0; 16];
     getrandom::fill(&mut raw).map_err(|e| anyhow!("random: {e}"))?;
     let code = data_encoding::BASE32_NOPAD.encode(&raw);
-    write_private(&dir.join("pairing"), format!("{code} {}", now() + ttl.as_secs()).as_bytes())?;
+    write_private(
+        &dir.join("pairing"),
+        format!("{code} {}", now() + ttl.as_secs()).as_bytes(),
+    )?;
     Ok(code)
 }
 
@@ -130,7 +154,10 @@ fn active_code(dir: &Path) -> Option<String> {
 }
 
 fn psk(code: &str) -> [u8; 32] {
-    blake3::derive_key("wifipaster pairing v1", code.trim().to_ascii_uppercase().as_bytes())
+    blake3::derive_key(
+        "wifipaster pairing v1",
+        code.trim().to_ascii_uppercase().as_bytes(),
+    )
 }
 
 fn open(addr: SocketAddr) -> Result<TcpStream> {
@@ -145,7 +172,14 @@ fn prepare(s: &TcpStream) -> Result<()> {
     Ok(s.set_write_timeout(Some(Duration::from_secs(10)))?)
 }
 
-pub fn pair_connect(me: &Identity, dir: &Path, code: &str, addr: SocketAddr, name: &str, port: u16) -> Result<Peer> {
+pub fn pair_connect(
+    me: &Identity,
+    dir: &Path,
+    code: &str,
+    addr: SocketAddr,
+    name: &str,
+    port: u16,
+) -> Result<Peer> {
     let mut s = open(addr)?;
     s.write_all(&[PAIR])?;
     let key = psk(code);
@@ -154,20 +188,41 @@ pub fn pair_connect(me: &Identity, dir: &Path, code: &str, addr: SocketAddr, nam
         .psk(3, &key)?
         .build_initiator()?;
     let (mut session, id) = handshake(s, hs)?;
-    session.send(&Message::Hello { name: name.into(), port })?;
+    session.send(&Message::Hello {
+        name: name.into(),
+        port,
+    })?;
     let Message::Hello { name, port } = session.recv().context("pairing refused")? else {
         bail!("unexpected reply");
     };
-    let peer = Peer { id, name, addr: Some(SocketAddr::new(addr.ip(), port)) };
-    save_peer(dir, &peer)?;
+    let mut peer = Peer {
+        id,
+        name,
+        addr: Some(SocketAddr::new(addr.ip(), port)),
+    };
+    peer.name = save_peer(dir, &peer)?;
     Ok(peer)
+}
+
+/// Remember an address heard on the network, only if the device there proves its key.
+pub fn learn_address(me: &Identity, dir: &Path, id: &[u8; 32], addr: SocketAddr) {
+    let known = load_peers(dir)
+        .into_iter()
+        .find(|p| &p.id == id && p.addr != Some(addr));
+    if let Some(peer) = known {
+        if connect(me, &peer, addr).is_ok() {
+            let _ = set_address(dir, id, addr);
+        }
+    }
 }
 
 /// Connect to a paired device.
 pub fn connect(me: &Identity, peer: &Peer, addr: SocketAddr) -> Result<Session> {
     let mut s = open(addr)?;
     s.write_all(&[SESSION])?;
-    let hs = snow::Builder::new(SESSION_PATTERN.parse()?).local_private_key(&me.private)?.build_initiator()?;
+    let hs = snow::Builder::new(SESSION_PATTERN.parse()?)
+        .local_private_key(&me.private)?
+        .build_initiator()?;
     let (mut session, id) = handshake(s, hs)?;
     if id != peer.id {
         bail!("a different device answered");
@@ -177,12 +232,21 @@ pub fn connect(me: &Identity, peer: &Peer, addr: SocketAddr) -> Result<Session> 
 }
 
 /// Answer one incoming connection: either a new pairing or a paired device.
-pub fn accept(mut s: TcpStream, me: &Identity, dir: &Path, name: &str, port: u16) -> Result<(Session, Peer)> {
+pub fn accept(
+    mut s: TcpStream,
+    me: &Identity,
+    dir: &Path,
+    name: &str,
+    port: u16,
+) -> Result<(Session, Peer)> {
     prepare(&s)?;
     let ip = s.peer_addr()?.ip();
     let mut mode = [0];
     s.read_exact(&mut mode)?;
-    let hello = Message::Hello { name: name.into(), port };
+    let hello = Message::Hello {
+        name: name.into(),
+        port,
+    };
     match mode[0] {
         PAIR => {
             let key = psk(&active_code(dir).context("not pairing right now")?);
@@ -195,15 +259,24 @@ pub fn accept(mut s: TcpStream, me: &Identity, dir: &Path, name: &str, port: u16
                 bail!("unexpected message");
             };
             std::fs::remove_file(dir.join("pairing"))?; // single use
-            let peer = Peer { id, name, addr: Some(SocketAddr::new(ip, port)) };
+            let peer = Peer {
+                id,
+                name,
+                addr: Some(SocketAddr::new(ip, port)),
+            };
             save_peer(dir, &peer)?;
             session.send(&hello)?;
             Ok((session, peer))
         }
         SESSION => {
-            let hs = snow::Builder::new(SESSION_PATTERN.parse()?).local_private_key(&me.private)?.build_responder()?;
+            let hs = snow::Builder::new(SESSION_PATTERN.parse()?)
+                .local_private_key(&me.private)?
+                .build_responder()?;
             let (mut session, id) = handshake(s, hs)?;
-            let mut peer = load_peers(dir).into_iter().find(|p| p.id == id).context("unknown device")?;
+            let mut peer = load_peers(dir)
+                .into_iter()
+                .find(|p| p.id == id)
+                .context("unknown device")?;
             session.send(&hello)?;
             peer.addr = peer.addr.map(|a| SocketAddr::new(ip, a.port()));
             Ok((session, peer))

@@ -11,7 +11,10 @@ fn wp(dir: &Path, port: u16, args: &[&str]) -> (bool, String) {
         .args(args)
         .env("WP_CONFIG_DIR", dir)
         .env("WP_PORT", port.to_string())
-        .env("WP_CLIPBOARD", format!("fake:{}", dir.join("clip").display()))
+        .env(
+            "WP_CLIPBOARD",
+            format!("fake:{}", dir.join("clip").display()),
+        )
         .env("WP_DOWNLOADS", dir.join("downloads"))
         .env("WP_NAME", format!("node{port}"))
         .env("WP_NO_AUTOSTART", "1")
@@ -50,7 +53,10 @@ fn start_pair_sync_send_stop() {
     assert!(ok(a, pa, &["status"]).contains("running"));
     assert!(ok(a, pa, &["start"]).contains("already running"));
 
-    let code = ok(b, pb, &["pair"]).lines().find_map(|l| l.strip_prefix("Code: ").map(str::to_string)).unwrap();
+    let code = ok(b, pb, &["pair"])
+        .lines()
+        .find_map(|l| l.strip_prefix("Code: ").map(str::to_string))
+        .unwrap();
     ok(a, pa, &["pair", &code, "--ip", &format!("127.0.0.1:{pb}")]);
     assert!(ok(a, pa, &["devices"]).contains("node47902"));
 
@@ -65,13 +71,37 @@ fn start_pair_sync_send_stop() {
     std::fs::write(a.join("folder/inner"), "in").unwrap();
     std::fs::write(a.join("one"), "1").unwrap();
     let (one, folder) = (a.join("one"), a.join("folder"));
-    let out = ok(a, pa, &["send", one.to_str().unwrap(), folder.to_str().unwrap(), "--to", "node47902"]);
+    let out = ok(
+        a,
+        pa,
+        &[
+            "send",
+            one.to_str().unwrap(),
+            folder.to_str().unwrap(),
+            "--to",
+            "node47902",
+        ],
+    );
     assert!(out.contains("100%"), "{out}");
-    assert_eq!(std::fs::read_to_string(b.join("downloads/one")).unwrap(), "1");
-    assert_eq!(std::fs::read_to_string(b.join("downloads/folder/inner")).unwrap(), "in");
+    assert_eq!(
+        std::fs::read_to_string(b.join("downloads/one")).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.join("downloads/folder/inner")).unwrap(),
+        "in"
+    );
 
     ok(a, pa, &["stop"]);
     assert!(ok(a, pa, &["status"]).contains("stopped"));
     assert!(ok(a, pa, &["remove", "node47902"]).contains("removed"));
     assert!(!wp(a, pa, &["send", "x", "--to", "node47902"]).0);
+}
+
+#[test]
+fn start_reports_failure_when_the_port_is_taken() {
+    let d = tempfile::tempdir().unwrap();
+    let _taken = std::net::TcpListener::bind("0.0.0.0:47903").unwrap();
+    let (success, text) = wp(d.path(), 47903, &["start"]);
+    assert!(!success, "{text}");
 }

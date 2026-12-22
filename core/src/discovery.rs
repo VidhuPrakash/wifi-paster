@@ -7,15 +7,18 @@ use std::time::{Duration, Instant};
 
 const KIND: &str = "_wifipaster._tcp.local.";
 
-fn parse(event: ServiceEvent) -> Option<(String, SocketAddr)> {
+/// Every address announced: with Docker, a VPN or two network cards, not all are reachable.
+fn parse(event: ServiceEvent) -> Option<(String, Vec<SocketAddr>)> {
     let ServiceEvent::ServiceResolved(s) = event else {
         return None;
     };
-    let ip = s.get_addresses_v4().into_iter().next()?;
-    Some((
-        s.get_property_val_str("id")?.to_string(),
-        SocketAddr::new(ip.into(), s.get_port()),
-    ))
+    let port = s.get_port();
+    let addrs = s
+        .get_addresses_v4()
+        .into_iter()
+        .map(|ip| SocketAddr::new(ip.into(), port))
+        .collect();
+    Some((s.get_property_val_str("id")?.to_string(), addrs))
 }
 
 pub fn unhex(id: &str) -> Option<DeviceId> {
@@ -53,9 +56,11 @@ pub fn run(
     let events = daemon.browse(KIND)?;
     std::thread::spawn(move || {
         while let Ok(event) = events.recv() {
-            if let Some((other, addr)) = parse(event) {
+            if let Some((other, addrs)) = parse(event) {
                 if other != me {
-                    found(other, addr);
+                    addrs
+                        .into_iter()
+                        .for_each(|addr| found(other.clone(), addr));
                 }
             }
         }
@@ -70,8 +75,8 @@ pub fn find(wait: Duration) -> Result<Vec<SocketAddr>> {
     let end = Instant::now() + wait;
     let mut out = Vec::new();
     while let Ok(event) = events.recv_timeout(end.saturating_duration_since(Instant::now())) {
-        if let Some((_, addr)) = parse(event) {
-            out.push(addr);
+        if let Some((_, addrs)) = parse(event) {
+            out.extend(addrs);
         }
     }
     let _ = daemon.shutdown();

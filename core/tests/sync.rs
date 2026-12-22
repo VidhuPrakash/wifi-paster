@@ -96,3 +96,16 @@ fn absurd_counter_from_a_peer_is_ignored() {
         })
         .is_none());
 }
+
+#[test]
+fn catch_up_does_not_beat_a_peer_that_is_simply_newer() {
+    let mut a = SyncState::new(A, None);
+    let u = a.local(&clip("older")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let newer = SyncState::new(B, None)
+        .local(&clip("newer"))
+        .unwrap()
+        .counter;
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(a.catch_up(newer, &u).is_none());
+}

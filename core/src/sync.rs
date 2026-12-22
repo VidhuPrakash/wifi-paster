@@ -55,7 +55,8 @@ impl SyncState {
 
     /// A peer refused `u` because its clock is ahead. Re-stamp it, if it is still what we hold.
     pub fn catch_up(&mut self, theirs: u64, u: &Update) -> Option<Update> {
-        if self.current != u.text || theirs > now() + MAX_SKEW {
+        // Only a peer whose clock is ahead; otherwise its copy really is newer.
+        if self.current != u.text || theirs <= now() || theirs > now() + MAX_SKEW {
             return None;
         }
         let counter = theirs.max(self.stamp.0) + 1;

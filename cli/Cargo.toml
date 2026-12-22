@@ -4,4 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+anyhow = "1.0.105"
 wp-core = { path = "../core" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

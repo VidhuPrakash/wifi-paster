@@ -192,6 +192,14 @@ fn show_code() -> Result<()> {
     let ip = local_ip().unwrap_or_else(|| "THIS-IP".into());
     println!("On the other device, within 5 minutes, run:\n  wifipaster pair {code}");
     println!("If it is not found, add: --ip {ip}:{}", port()?);
+    // Phone app: scan this instead of typing.
+    let link = format!("wifipaster:{code}@{ip}:{}", port()?);
+    println!("\nPhone: tap Pair and scan:");
+    let qr = qrcode::QrCode::new(link)?;
+    println!(
+        "{}",
+        qr.render::<qrcode::render::unicode::Dense1x2>().build()
+    );
     Ok(())
 }
 

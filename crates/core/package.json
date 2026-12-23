@@ -1,0 +1,10 @@
+{
+  "name": "@wifipaster/core",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "cargo build --release -p wp-core",
+    "test": "cargo test -q -p wp-core",
+    "lint": "cargo clippy -q -p wp-core --all-targets -- -D warnings && cargo fmt -p wp-core --check"
+  }
+}

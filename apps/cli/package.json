@@ -1,0 +1,13 @@
+{
+  "name": "@wifipaster/cli",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "cargo build --release -p wifipaster",
+    "test": "cargo test -q -p wifipaster",
+    "lint": "cargo clippy -q -p wifipaster --all-targets -- -D warnings && cargo fmt -p wifipaster --check"
+  },
+  "dependencies": {
+    "@wifipaster/core": "*"
+  }
+}

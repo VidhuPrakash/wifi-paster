@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "cli", "mobile/rust"]
+members = ["crates/core", "apps/cli", "crates/mobile-bridge"]
 resolver = "2"
 
 [profile.release]

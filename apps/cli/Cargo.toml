@@ -1,18 +1,12 @@
 [package]
-name = "wp-mobile"
+name = "wifipaster"
 version = "0.1.0"
 edition = "2021"
 
-[lib]
-name = "wifipaster"
-crate-type = ["cdylib", "rlib"]
-
 [dependencies]
 anyhow = "1.0.105"
-jni = "0.21"
 qrcode = { version = "0.14", default-features = false }
-serde_json = "1.0.157"
-wp-core = { path = "../../core" }
+wp-core = { path = "../../crates/core" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

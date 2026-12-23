@@ -1,16 +1,32 @@
 # wifipaster
 
-Copy on one computer, paste on another, and send files, over your own Wi-Fi. No cloud, no webpage.
+Copy on one device, paste on another, and send files, over your own Wi-Fi. No cloud, no webpage.
 
-## Install
-    cargo install --path cli
+## Layout (Turborepo monorepo)
+    apps/cli              computer program (Linux, Windows, macOS)
+    apps/mobile           Android app (React Native)
+    crates/core           sync, pairing, encryption, file transfer
+    crates/mobile-bridge  connects the app to the core
 
-Run this on each computer. Then, on each:
+    npm install
+    npm test        # all tests
+    npm run lint    # all checks
+    npm run apk     # Android app, needs the Android SDK and NDK
 
+The app is written to `apps/mobile/android/app/build/outputs/apk/release/app-release.apk`.
+It is signed with the debug key: fine for your own phone, not for an app store.
+
+Building for Android also needs:
+
+    rustup target add aarch64-linux-android x86_64-linux-android
+
+## Computers
+    cargo install --path apps/cli
     wifipaster start
 
-## Pair two computers (once)
-On the first:
+`start` also makes it run at every login. `wifipaster stop` ends that.
+
+Pair two computers once. On the first:
 
     wifipaster pair
 
@@ -20,21 +36,23 @@ On the second, within 5 minutes:
 
 If it is not found, add `--ip ADDRESS` (the first computer prints it).
 
-## Use
-- Copy and paste as usual. Text up to 1 MB syncs by itself.
-- `wifipaster send photo.jpg folder --to NAME` sends to the other computer's Downloads.
-- `wifipaster devices`, `remove NAME`, `status`, `stop`.
+Other commands: `send FILE... --to NAME`, `devices`, `remove NAME`, `status`.
 
-`start` also makes it run at every login. `stop` ends that.
+## Phone (Android 10 or newer)
+1. Install the APK, open it, switch it on.
+2. On a computer run `wifipaster pair`. On the phone tap "Pair a device", then "Scan QR".
+
+- Text copied on a computer lands on the phone's clipboard by itself.
+- Android only lets the open app read the clipboard. To send from the phone: copy, then open the app (copies from the last 2 minutes go by themselves), or tap "Send my clipboard", or use Share.
+- Files: tap a device circle, or use Share and then tap a device. Incoming files ask you to Accept or Decline, and are saved in Downloads/WifiPaster.
 
 ## Good to know
 - Only paired devices can connect. Traffic is encrypted. Paired computers accept your files without asking.
-- Removing a device applies to this computer. Run `remove` on the other one too.
+- Removing a device applies to this device. Run remove on the other one too.
 - If devices cannot reach each other, allow TCP 47823 and UDP 5353 in the firewall. Some guest and office Wi-Fi blocks devices from seeing each other.
-- Text copied while the other computer is off is not delivered later.
+- Text copied while a computer is off is not delivered later. A phone fetches the latest copy when it wakes.
 
-## Status
-- Linux: tested on one machine (two copies side by side).
-- Windows, macOS: written, never built or run.
-- Android, iPhone: not built yet.
-- Speed between two real computers: not measured yet.
+## Not tested or not built
+- iPhone: not built. It needs a Mac.
+- Windows, macOS: never built or run.
+- Speed between two real devices: not measured.

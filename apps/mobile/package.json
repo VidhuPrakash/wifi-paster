@@ -1,5 +1,5 @@
 {
-  "name": "WifiPaster",
+  "name": "@wifipaster/mobile",
   "codegenConfig": {
     "name": "WifiPasterSpec",
     "type": "modules",
@@ -11,16 +11,16 @@
   "version": "0.0.1",
   "private": true,
   "scripts": {
-    "android": "react-native run-android",
-    "ios": "react-native run-ios",
-    "lint": "eslint .",
     "start": "react-native start",
-    "test": "jest"
+    "test": "jest",
+    "lint": "tsc --noEmit",
+    "apk": "cd android && ./gradlew assembleRelease"
   },
   "dependencies": {
     "react": "19.3.0",
     "react-native": "0.88.1",
-    "react-native-safe-area-context": "^5.5.2"
+    "react-native-safe-area-context": "^5.5.2",
+    "@wifipaster/mobile-bridge": "*"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

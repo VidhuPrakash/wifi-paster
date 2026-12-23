@@ -1,0 +1,14 @@
+{
+  "name": "@wifipaster/mobile-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "cargo build --release -p wp-mobile",
+    "test": "cargo test -q -p wp-mobile",
+    "lint": "cargo clippy -q -p wp-mobile --all-targets -- -D warnings && cargo fmt -p wp-mobile --check",
+    "android": "./build-android.sh"
+  },
+  "dependencies": {
+    "@wifipaster/core": "*"
+  }
+}

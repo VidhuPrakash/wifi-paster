@@ -1,0 +1,40 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "globalDependencies": [
+    "Cargo.toml",
+    "Cargo.lock"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": [
+        "^build"
+      ],
+      "cache": false
+    },
+    "test": {
+      "dependsOn": [
+        "^test"
+      ]
+    },
+    "lint": {},
+    "android": {
+      "cache": false,
+      "passThroughEnv": [
+        "ANDROID_HOME",
+        "ANDROID_NDK_HOME",
+        "JAVA_HOME"
+      ]
+    },
+    "apk": {
+      "dependsOn": [
+        "@wifipaster/mobile-bridge#android"
+      ],
+      "cache": false,
+      "passThroughEnv": [
+        "ANDROID_HOME",
+        "ANDROID_NDK_HOME",
+        "JAVA_HOME"
+      ]
+    }
+  }
+}

@@ -51,6 +51,7 @@ class WifiModule(context: ReactApplicationContext) :
             .put("percent", Phone.percent ?: JSONObject.NULL)
             .put("note", Phone.note)
             .put("shared", shared ?: JSONObject.NULL)
+            .put("sharedText", Phone.sharedText?.take(200) ?: JSONObject.NULL)
             .toString()
       }
 
@@ -86,7 +87,13 @@ class WifiModule(context: ReactApplicationContext) :
     promise.resolve(null)
   }
 
+  override fun sendSharedText(promise: Promise) {
+    Phone.sendSharedText(app)
+    promise.resolve(null)
+  }
+
   override fun dropShared(promise: Promise) {
+    Phone.sharedText = null
     Phone.sharedFiles = emptyList()
     promise.resolve(null)
   }
@@ -95,8 +102,10 @@ class WifiModule(context: ReactApplicationContext) :
   override fun send(to: String, promise: Promise) {
     val shared = Phone.sharedFiles
     if (shared.isNotEmpty()) {
-      Phone.sharedFiles = emptyList()
-      return work(promise) { Phone.sendFiles(app, shared, to) }
+      return work(promise) {
+        Phone.sendFiles(app, shared, to)
+        Phone.sharedFiles = emptyList() // kept on failure, to try again
+      }
     }
     val activity = app.currentActivity ?: return promise.reject("wifipaster", "open the app first")
     picking?.second?.resolve(null)

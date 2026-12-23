@@ -26,7 +26,8 @@ class MainActivity : ReactActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(null)
     // Not again when Android rebuilds the screen with the old intent.
-    if (savedInstanceState == null) takeShared(intent)
+    val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+    if (savedInstanceState == null && !fromRecents) takeShared(intent)
     // Left switched on, but the system or an update stopped it.
     if (!Phone.running && Phone.prefs(this).getBoolean("on", false)) SyncService.start(this)
   }
@@ -40,12 +41,16 @@ class MainActivity : ReactActivity() {
     super.onWindowFocusChanged(hasFocus)
     if (!hasFocus || !Phone.running) return
     Phone.readClipboard(this, false)
-    Phone.io.execute { Phone.attempt { Core.request("pull") } }
   }
 
-  /** The Share menu. Files wait for a tap on a device; text goes to the clipboard everywhere. */
-  @Suppress("DEPRECATION")
+  /** The Share menu. Nothing is sent until the person taps in the app. */
   private fun takeShared(intent: Intent) {
+    // Another app chose what is in here; a bad one must not take the sync service down.
+    Phone.attempt { readShared(intent) }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun readShared(intent: Intent) {
     if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
     val files: List<Uri> =
         if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
@@ -57,8 +62,6 @@ class MainActivity : ReactActivity() {
       Phone.sharedFiles = files.filter { it.scheme == "content" }
       return
     }
-    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: return
-    Phone.writeClipboard(this, text)
-    if (Phone.running) Phone.send(text, false) else Phone.sharedText = text
+    Phone.sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
   }
 }

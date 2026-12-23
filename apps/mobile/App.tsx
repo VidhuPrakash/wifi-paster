@@ -28,6 +28,7 @@ type State = {
   percent: number | null;
   note: string;
   shared: string | null;
+  sharedText: string | null;
 };
 
 const OFF: State = {
@@ -37,6 +38,7 @@ const OFF: State = {
   percent: null,
   note: '',
   shared: null,
+  sharedText: null,
 };
 
 function Button({
@@ -202,6 +204,26 @@ function Screen() {
 
         {state.on && (
           <>
+            {state.sharedText && (
+              <View style={styles.card}>
+                <Text style={styles.strong}>
+                  Send this text to your devices?
+                </Text>
+                <Text style={styles.note} numberOfLines={3}>
+                  {state.sharedText}
+                </Text>
+                <Button
+                  title="Send"
+                  onPress={() => run(Wifi.sendSharedText())}
+                />
+                <Button
+                  title="Cancel"
+                  quiet
+                  onPress={() => run(Wifi.dropShared())}
+                />
+              </View>
+            )}
+
             {state.shared && (
               <View style={styles.card}>
                 <Text style={styles.strong}>

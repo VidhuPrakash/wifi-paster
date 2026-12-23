@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -15,49 +16,68 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import org.json.JSONObject
 
+private const val LABEL = "WifiPaster"
+
 /** State shared by the service, the activity and the JS module. */
 object Phone {
   /** Everything that can block on the network or the disk. */
   val io = Executors.newCachedThreadPool()
+  /** Start and stop must happen in the order asked. */
+  val lifecycle = Executors.newSingleThreadExecutor()
+  /** Moving big files must not hold up clipboard events. */
+  val files = Executors.newSingleThreadExecutor()
 
   @Volatile var running = false
   @Volatile var offer: JSONObject? = null
   @Volatile var percent: Int? = null
   @Volatile var note = ""
-  /** From the Share menu, waiting for the person to confirm. */
+  /** From the Share menu, waiting for a tap: another app must not send on its own. */
   @Volatile var sharedText: String? = null
   @Volatile var sharedFiles: List<Uri> = emptyList()
-
-  private var handled = 0L
 
   fun prefs(context: Context) = context.getSharedPreferences("wifipaster", Context.MODE_PRIVATE)
 
   /**
-   * Android only lets the focused app read the clipboard. Only a fresh copy is sent: an old one
-   * must not replace something newer on another device just because the app was opened.
+   * Android only lets the focused app read the clipboard. A recent copy is sent. An older one is
+   * only reported, with its time, so that nothing older from another device replaces it.
    */
   fun readClipboard(context: Context, asked: Boolean) {
     if (!running) return
     val clip = context.getSystemService(ClipboardManager::class.java).primaryClip ?: return
     if (clip.itemCount == 0) return
-    val at = clip.description.timestamp
-    if (!asked && (at <= handled || System.currentTimeMillis() - at > 120_000)) return
-    handled = at
-    val text = clip.getItemAt(0).coerceToText(context)?.toString() ?: return
+    // What this app put there came from another device or was already sent.
+    if (!asked && clip.description.label == LABEL) return
+    val now = System.currentTimeMillis()
+    val at = if (asked) now else clip.description.timestamp
+    val how = if (asked) "again" else if (now - at > 120_000) "seen" else "fresh"
     val secret =
         clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true
-    send(text, secret)
+    io.execute {
+      // Off the screen's thread: this may ask another app for the data.
+      attempt {
+        val text = clip.getItemAt(0).coerceToText(context)?.toString()
+        if (!text.isNullOrEmpty()) send(text, secret, at, how)
+        Core.request("pull")
+      }
+    }
   }
 
-  fun send(text: String, secret: Boolean) {
-    if (text.isEmpty()) return
-    io.execute { attempt { Core.request("clipboard", "text" to text, "secret" to secret) } }
+  fun send(text: String, secret: Boolean, at: Long, how: String) {
+    Core.request("clipboard", "text" to text, "secret" to secret, "at" to at, "how" to how)
   }
 
   fun writeClipboard(context: Context, text: String) {
     context
         .getSystemService(ClipboardManager::class.java)
-        .setPrimaryClip(ClipData.newPlainText("WifiPaster", text))
+        .setPrimaryClip(ClipData.newPlainText(LABEL, text))
+  }
+
+  /** The person tapped to send what they shared. */
+  fun sendSharedText(context: Context) {
+    val text = sharedText ?: return
+    sharedText = null
+    writeClipboard(context, text)
+    io.execute { attempt { send(text, false, System.currentTimeMillis(), "again") } }
   }
 
   fun attempt(work: () -> Unit) {
@@ -71,26 +91,42 @@ object Phone {
   fun incoming(context: Context) = File(context.filesDir, "incoming")
 
   /** Move verified files from private storage into Downloads/WifiPaster. */
-  fun publish(context: Context, saved: List<File>) {
+  fun publish(context: Context) {
     val root = incoming(context)
-    for (file in saved.flatMap { it.walkTopDown().filter(File::isFile).toList() }) {
-      val folder = file.parentFile!!.relativeTo(root).path
-      val values =
-          ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-            put(
-                MediaStore.Downloads.RELATIVE_PATH,
-                "${Environment.DIRECTORY_DOWNLOADS}/WifiPaster/$folder")
-            put(MediaStore.Downloads.IS_PENDING, 1)
-          }
-      val resolver = context.contentResolver
-      val target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+    var failed = 0
+    for (top in root.listFiles().orEmpty()) {
+      // ".wifipaster-*.part" is a transfer still arriving.
+      if (top.name.startsWith(".wifipaster-")) continue
+      for (file in top.walkBottomUp()) {
+        if (file.isDirectory) file.delete() // only succeeds once empty
+        else if (runCatching { publishOne(context, root, file) }.isFailure) failed++
+      }
+    }
+    // Kept, and tried again at the next start or transfer.
+    if (failed > 0) note = "$failed file(s) could not be saved to Downloads yet"
+  }
+
+  private fun publishOne(context: Context, root: File, file: File) {
+    val folder = file.parentFile!!.relativeTo(root).path
+    val values =
+        ContentValues().apply {
+          put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+          put(
+              MediaStore.Downloads.RELATIVE_PATH,
+              "${Environment.DIRECTORY_DOWNLOADS}/WifiPaster/$folder")
+          put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+    val resolver = context.contentResolver
+    val target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+    try {
       resolver.openOutputStream(target)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
       resolver.update(
           target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-      file.delete()
+    } catch (e: Exception) {
+      resolver.delete(target, null, null)
+      throw e
     }
-    saved.forEach { it.deleteRecursively() }
+    file.delete()
   }
 
   /**
@@ -127,13 +163,24 @@ object Phone {
         context.contentResolver
             .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
-    val bare = File(name ?: "").name
-    return if (bare.isEmpty() || bare == "." || bare == "..") "file" else bare
+    // Replace what a computer cannot store, or the whole batch is refused.
+    val bare =
+        File(name ?: "").name.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1f]"), "_").trimEnd('.', ' ')
+    return bare.ifEmpty { "file" }
   }
 
   fun address(context: Context): String {
     val net = context.getSystemService(ConnectivityManager::class.java)
-    return net.getLinkProperties(net.activeNetwork)
+    // Prefer Wi-Fi: a VPN or mobile data address cannot be reached from the network.
+    @Suppress("DEPRECATION")
+    val wifi =
+        net.allNetworks.firstOrNull {
+          net.getNetworkCapabilities(it)?.run {
+            hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+          } == true
+        }
+    return net.getLinkProperties(wifi ?: net.activeNetwork)
         ?.linkAddresses
         ?.firstOrNull { it.address is Inet4Address }
         ?.address

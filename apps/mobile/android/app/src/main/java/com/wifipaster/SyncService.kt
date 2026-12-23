@@ -54,12 +54,7 @@ class SyncService : Service() {
         NotificationChannel(QUIET, "Sync is on", NotificationManager.IMPORTANCE_LOW))
     notifications.createNotificationChannel(
         NotificationChannel(LOUD, "Incoming files", NotificationManager.IMPORTANCE_HIGH))
-    val on = notice(QUIET, "WifiPaster is on", "Copy and files sync with your paired devices")
-    if (Build.VERSION.SDK_INT >= 29) {
-      startForeground(1, on.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-    } else {
-      startForeground(1, on.build())
-    }
+    val allowed = showOngoing()
 
     multicast =
         applicationContext.getSystemService(WifiManager::class.java).createMulticastLock("wifipaster")
@@ -68,11 +63,16 @@ class SyncService : Service() {
         getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wifipaster:transfer")
     awake.setReferenceCounted(false)
+    if (!allowed) return stopSelf()
 
-    Phone.io.execute {
-      Phone.attempt {
-        Phone.incoming(this).deleteRecursively() // half-finished transfers
+    Phone.lifecycle.execute {
+      if (stopping) return@execute
+      try {
         File(cacheDir, "outbox").deleteRecursively()
+        // Half-finished transfers. Complete ones not yet saved are kept.
+        Phone.incoming(this)
+            .listFiles { f -> f.name.startsWith(".wifipaster-") }
+            ?.forEach { it.deleteRecursively() }
         Core.request(
             "start",
             "dir" to filesDir.path,
@@ -80,15 +80,29 @@ class SyncService : Service() {
             "downloads" to Phone.incoming(this).path)
         Phone.running = true
         Phone.note = ""
-        Phone.sharedText?.let {
-          Phone.sharedText = null
-          Phone.send(it, false)
-        }
         registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON))
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkUp)
-        listen()
+        Phone.files.execute { Phone.attempt { Phone.publish(this) } }
+        Phone.io.execute { listen() }
+      } catch (e: Exception) {
+        // Stop fully, so that switching on tries again.
+        Phone.note = "Could not start: ${e.message}"
+        stopSelf()
       }
     }
+  }
+
+  /** False if Android refuses to run us from the background right now. */
+  private fun showOngoing(): Boolean {
+    val on = notice(QUIET, "WifiPaster is on", "Copy and files sync with your paired devices")
+    return runCatching {
+          if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, on.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+          } else {
+            startForeground(1, on.build())
+          }
+        }
+        .isSuccess
   }
 
   private fun listen() {
@@ -103,26 +117,29 @@ class SyncService : Service() {
       "clip" -> Phone.writeClipboard(this, event.getString("text"))
       "offer" -> {
         Phone.offer = event
-        notifications.notify(2, offerNotice(event))
+        notifications.notify("offer", event.getLong("id").toInt(), offerNotice(event))
       }
       "answered" -> {
-        Phone.offer = null
-        notifications.cancel(2)
+        if (Phone.offer?.optLong("id") == event.getLong("id")) Phone.offer = null
+        notifications.cancel("offer", event.getLong("id").toInt())
       }
       "progress" -> {
         val percent = event.getInt("percent")
         Phone.percent = if (percent >= 100) null else percent
         awake.acquire(30_000) // renewed while data keeps moving
       }
-      "failed" ->
-          Phone.note = "Could not reach ${event.getString("peer")}: ${event.getString("why")}"
-      "received" -> {
-        val paths = event.getJSONArray("paths")
-        val saved = List(paths.length()) { File(paths.getString(it)) }
-        Phone.publish(this, saved)
+      "failed" -> {
         Phone.percent = null
-        Phone.note = "Saved to Downloads/WifiPaster from ${event.getString("peer")}"
-        notifications.notify(3, notice(LOUD, "File received", Phone.note).build())
+        Phone.note = "Problem with ${event.getString("peer")}: ${event.getString("why")}"
+      }
+      "received" -> {
+        val peer = event.getString("peer")
+        Phone.percent = null
+        Phone.files.execute {
+          Phone.note = "Saved to Downloads/WifiPaster from $peer"
+          Phone.attempt { Phone.publish(this) } // replaces the note if something failed
+          notifications.notify(3, notice(LOUD, "File received", Phone.note).build())
+        }
       }
     }
   }
@@ -149,7 +166,7 @@ class SyncService : Service() {
       val pending =
           PendingIntent.getService(
               this,
-              if (accept) 1 else 2,
+              (id * 2).toInt() + if (accept) 1 else 0,
               intent,
               PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
       return Notification.Action.Builder(null, title, pending).build()
@@ -163,6 +180,10 @@ class SyncService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ANSWER && !Phone.prefs(this).getBoolean("on", false)) {
+      stopSelf() // a button left over from before it was switched off
+      return START_NOT_STICKY
+    }
     if (intent?.action == ANSWER) {
       answer(intent.getLongExtra("id", 0), intent.getBooleanExtra("accept", false))
     }
@@ -172,6 +193,9 @@ class SyncService : Service() {
   override fun onDestroy() {
     stopping = true
     Phone.running = false
+    Phone.offer?.let {
+      getSystemService(NotificationManager::class.java).cancel("offer", it.optLong("id").toInt())
+    }
     Phone.offer = null
     Phone.percent = null
     runCatching { unregisterReceiver(screenOn) }
@@ -179,7 +203,7 @@ class SyncService : Service() {
       getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkUp)
     }
     multicast.release()
-    Phone.io.execute { Phone.attempt { Core.request("stop") } }
+    Phone.lifecycle.execute { Phone.attempt { Core.request("stop") } }
   }
 
   companion object {

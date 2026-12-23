@@ -11,6 +11,7 @@ export interface Spec extends TurboModule {
   remove(name: string): Promise<void>;
   send(to: string): Promise<void>;
   sendClipboard(): Promise<void>;
+  sendSharedText(): Promise<void>;
   dropShared(): Promise<void>;
   answer(id: number, accept: boolean): Promise<void>;
 }

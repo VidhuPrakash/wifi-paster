@@ -110,24 +110,3 @@ The Android app also needs a Linux x86_64 machine, JDK 17, the Android SDK with 
     npm run apk
 
 Output: `apps/mobile/android/app/build/outputs/apk/release/app-release.apk`. Without your own key it is signed with the debug key: fine for testing, not for publishing.
-
-## Publish a release
-1. Make your signing key once. It asks you for a password. Back up the file and password: without them you cannot update the app.
-
-       keytool -genkeypair -v -keystore ~/wifipaster-release.keystore -alias wifipaster -keyalg RSA -keysize 2048 -validity 10000
-
-2. Add to `~/.gradle/gradle.properties` (outside the repo):
-
-       WIFIPASTER_STORE_FILE=/home/YOU/wifipaster-release.keystore
-       WIFIPASTER_STORE_PASSWORD=your password
-       WIFIPASTER_KEY_ALIAS=wifipaster
-       WIFIPASTER_KEY_PASSWORD=your password
-
-3. Raise `versionCode` and `versionName` in `apps/mobile/android/app/build.gradle`, then `npm run apk`.
-4. Publish it on GitHub:
-
-       gh release create v1.0 apps/mobile/android/app/build/outputs/apk/release/app-release.apk --title v1.0 --notes "First release"
-
-A phone with the debug-signed app must uninstall it first, then pair again.
-
-For Google Play, upload an app bundle instead (`./gradlew bundleRelease` in `apps/mobile/android`). You need a Play developer account. Store icon: `apps/mobile/assets/icon-512.png`.

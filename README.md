@@ -37,7 +37,13 @@ On the second, within 5 minutes:
 
 If it is not found, add `--ip ADDRESS` (the first computer prints it).
 
-Other commands: `send FILE... --to NAME`, `devices`, `remove NAME`, `status`.
+Send files from a computer:
+
+    wifipaster send
+
+A file window opens; pick one or more files. To skip the window, or to send a folder, name it: `wifipaster send PATH...`. With two or more paired devices add `--to NAME`. On Linux the window needs `zenity` or `kdialog`.
+
+Other commands: `devices`, `remove NAME`, `status`.
 
 ## Phone (Android 10 or newer)
 1. Install the APK, open it, switch it on.

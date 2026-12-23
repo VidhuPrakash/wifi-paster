@@ -92,10 +92,62 @@ fn start_pair_sync_send_stop() {
         "in"
     );
 
+    #[cfg(target_os = "linux")]
+    send_through_the_file_window(a, b, pa);
+
     ok(a, pa, &["stop"]);
     assert!(ok(a, pa, &["status"]).contains("stopped"));
     assert!(ok(a, pa, &["remove", "node47902"]).contains("removed"));
     assert!(!wp(a, pa, &["send", "x", "--to", "node47902"]).0);
+}
+
+/// A stand-in `zenity` on PATH plays the person choosing files.
+#[cfg(target_os = "linux")]
+fn send_through_the_file_window(a: &Path, b: &Path, port: u16) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = a.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let dialog = |script: String| {
+        let path = bin.join("zenity");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let send = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_wifipaster"))
+            .args(args)
+            .env("WP_CONFIG_DIR", a)
+            .env("WP_PORT", port.to_string())
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(text).unwrap())
+    };
+
+    std::fs::write(a.join("picked one"), "p1").unwrap();
+    std::fs::write(a.join("picked two"), "p2").unwrap();
+    let (one, two) = (a.join("picked one"), a.join("picked two"));
+    dialog(format!(
+        "printf '%s\\n' '{}' '{}'",
+        one.display(),
+        two.display()
+    ));
+    // One paired device: no --to needed.
+    let (success, text) = send(&["send"]);
+    assert!(success, "{text}");
+    for (name, body) in [("picked one", "p1"), ("picked two", "p2")] {
+        let got = std::fs::read_to_string(b.join("downloads").join(name)).unwrap();
+        assert_eq!(got, body);
+    }
+
+    dialog("exit 1".into());
+    let (success, text) = send(&["send", "--to", "node47902"]);
+    assert!(!success && text.contains("no files chosen"), "{text}");
+
+    // An unknown device is refused before any window opens.
+    dialog(format!("touch '{}'", a.join("opened").display()));
+    assert!(!send(&["send", "--to", "nobody"]).0);
+    assert!(!a.join("opened").exists());
 }
 
 #[test]

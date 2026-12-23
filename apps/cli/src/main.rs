@@ -21,7 +21,9 @@ const USAGE: &str = "wifipaster: copy-paste and files between your devices on th
   pair CODE [--ip ADDR]         join using the code shown on the other device
   devices                       list paired devices
   remove NAME                   forget a device
-  send FILE... --to NAME        send files or folders";
+  send [--to NAME]              pick files in a window and send them
+  send FILE... [--to NAME]      send files or folders
+                                (--to is only needed with two or more devices)";
 
 fn env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.is_empty())
@@ -214,14 +216,101 @@ fn join(code: &str, ip: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn send(args: &[String]) -> Result<()> {
-    let [paths @ .., flag, to] = args else {
-        bail!("usage: send FILE... --to NAME")
+/// Asks for files with the system's own file window.
+fn choose() -> Result<Vec<PathBuf>> {
+    let tools: &[(&str, &[&str])] = if cfg!(windows) {
+        &[(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-STA",
+                "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
+                 Add-Type -AssemblyName System.Windows.Forms; \
+                 $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; \
+                 if($d.ShowDialog() -eq 'OK'){$d.FileNames}",
+            ],
+        )]
+    } else if cfg!(target_os = "macos") {
+        &[(
+            "osascript",
+            &[
+                "-e",
+                "set out to \"\"",
+                "-e",
+                "repeat with f in (choose file with multiple selections allowed)",
+                "-e",
+                "set out to out & POSIX path of f & linefeed",
+                "-e",
+                "end repeat",
+                "-e",
+                "out",
+            ],
+        )]
+    } else {
+        &[
+            (
+                "zenity",
+                &["--file-selection", "--multiple", "--separator=\n"],
+            ),
+            (
+                "kdialog",
+                &["--getopenfilename", ".", "--multiple", "--separate-output"],
+            ),
+        ]
     };
-    if flag != "--to" || paths.is_empty() {
-        bail!("usage: send FILE... --to NAME");
+    for (tool, args) in tools {
+        // Its errors (no screen, say) go straight to the terminal.
+        let out = match Command::new(tool)
+            .args(*args)
+            .stderr(Stdio::inherit())
+            .output()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            out => out?,
+        };
+        let paths: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        if paths.is_empty() {
+            bail!("no files chosen");
+        }
+        return Ok(paths);
     }
-    let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    bail!("no file window here (install zenity or kdialog), or name the files: send FILE...")
+}
+
+fn send(args: &[String]) -> Result<()> {
+    let (paths, to) = match args {
+        [paths @ .., flag, to] if flag == "--to" => (paths, Some(to.as_str())),
+        paths => (paths, None),
+    };
+    if paths.iter().any(|p| p == "--to") {
+        bail!("usage: send [FILE...] [--to NAME]");
+    }
+    // Settle the device first, so nobody picks files for nothing.
+    let peers = load_peers(&config_dir()?);
+    let to = match (to, peers.as_slice()) {
+        (Some(to), _) if peers.iter().any(|p| p.name == to) => to.to_string(),
+        (Some(to), _) => bail!("no paired device {to:?}"),
+        (None, [only]) => only.name.clone(),
+        (None, []) => bail!("no paired device. Run `wifipaster pair` first"),
+        (None, many) => bail!(
+            "more than one paired device, add --to NAME: {}",
+            many.iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let paths = if paths.is_empty() {
+        choose()?
+    } else {
+        paths.iter().map(PathBuf::from).collect()
+    };
+    let to = to.as_str();
     // Timed from the first data, so waiting for someone to accept is not counted.
     let mut started = None;
     let (mut shown, mut bytes) = (u64::MAX, 0);

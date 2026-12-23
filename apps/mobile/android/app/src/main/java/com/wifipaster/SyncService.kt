@@ -16,6 +16,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.text.format.Formatter
 import java.io.File
 import org.json.JSONObject
 
@@ -113,6 +114,8 @@ class SyncService : Service() {
         Phone.percent = if (percent >= 100) null else percent
         awake.acquire(30_000) // renewed while data keeps moving
       }
+      "failed" ->
+          Phone.note = "Could not reach ${event.getString("peer")}: ${event.getString("why")}"
       "received" -> {
         val paths = event.getJSONArray("paths")
         val saved = List(paths.length()) { File(paths.getString(it)) }
@@ -151,7 +154,8 @@ class SyncService : Service() {
               PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
       return Notification.Action.Builder(null, title, pending).build()
     }
-    val text = "${offer.getInt("files")} file(s), ${offer.getLong("bytes") / 1_000_000} MB"
+    val size = Formatter.formatShortFileSize(this, offer.getLong("bytes"))
+    val text = "${offer.getInt("files")} file(s), $size"
     return notice(LOUD, "${offer.getString("peer")} wants to send", text)
         .addAction(button("Accept", true))
         .addAction(button("Decline", false))

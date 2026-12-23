@@ -26,7 +26,8 @@ class WifiModule(context: ReactApplicationContext) :
   private fun work(promise: Promise, block: () -> Any?) {
     Phone.io.execute {
       try {
-        promise.resolve(block())
+        // Kotlin's "no value" is not one React Native can carry.
+        promise.resolve(block().takeUnless { it == Unit })
       } catch (e: Exception) {
         promise.reject("wifipaster", e.message ?: e.toString())
       }

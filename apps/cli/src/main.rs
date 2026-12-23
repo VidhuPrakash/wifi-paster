@@ -222,10 +222,12 @@ fn send(args: &[String]) -> Result<()> {
         bail!("usage: send FILE... --to NAME");
     }
     let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-    let started = Instant::now();
+    // Timed from the first data, so waiting for someone to accept is not counted.
+    let mut started = None;
     let (mut shown, mut bytes) = (u64::MAX, 0);
     files::send_to(&config_dir()?, to, &paths, &mut |done, total| {
         bytes = total;
+        started.get_or_insert_with(Instant::now);
         let percent = done * 100 / total.max(1);
         if percent != shown {
             shown = percent;
@@ -233,7 +235,8 @@ fn send(args: &[String]) -> Result<()> {
             let _ = std::io::stdout().flush();
         }
     })?;
-    let speed = bytes as f64 / 1_000_000.0 / started.elapsed().as_secs_f64().max(0.001);
+    let seconds = started.map_or(0.0, |t| t.elapsed().as_secs_f64());
+    let speed = bytes as f64 / 1_000_000.0 / seconds.max(0.001);
     println!("\r100% sent {bytes} bytes to {to} ({speed:.1} MB/s)");
     Ok(())
 }

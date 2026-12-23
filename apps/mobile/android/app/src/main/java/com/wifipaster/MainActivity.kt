@@ -27,6 +27,8 @@ class MainActivity : ReactActivity() {
     super.onCreate(null)
     // Not again when Android rebuilds the screen with the old intent.
     if (savedInstanceState == null) takeShared(intent)
+    // Left switched on, but the system or an update stopped it.
+    if (!Phone.running && Phone.prefs(this).getBoolean("on", false)) SyncService.start(this)
   }
 
   override fun onNewIntent(intent: Intent) {

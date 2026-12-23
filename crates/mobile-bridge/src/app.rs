@@ -79,6 +79,10 @@ impl Host for Bus {
         }
     }
 
+    fn failed(&self, peer: &str, why: &str) {
+        self.emit(json!({"t": "failed", "peer": peer, "why": why}));
+    }
+
     fn received(&self, peer: &str, saved: &[PathBuf]) {
         self.emit(json!({"t": "received", "peer": peer, "paths": saved}));
     }

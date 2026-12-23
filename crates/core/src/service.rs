@@ -26,6 +26,10 @@ pub trait Host: Send + Sync {
         true
     }
     fn progress(&self, _done: u64, _total: u64) {}
+    /// A copy made here did not reach a device.
+    fn failed(&self, peer: &str, why: &str) {
+        eprintln!("could not reach {peer}: {why}");
+    }
     fn received(&self, peer: &str, saved: &[PathBuf]) {
         eprintln!("received {} item(s) from {peer}", saved.len());
     }
@@ -214,7 +218,7 @@ impl Inner {
             let (inner, update) = (self.clone(), update.clone());
             thread::spawn(move || {
                 if let Err(e) = inner.push(&peer, update) {
-                    eprintln!("could not reach {}: {e:#}", peer.name);
+                    inner.host.failed(&peer.name, &format!("{e:#}"));
                 }
             });
         }

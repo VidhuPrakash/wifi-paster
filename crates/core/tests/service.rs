@@ -213,3 +213,34 @@ fn the_host_decides_whether_files_are_taken() {
         assert_eq!(b.path().join("downloads/note.txt").exists(), open);
     }
 }
+
+#[test]
+fn a_copy_that_cannot_be_delivered_is_reported() {
+    struct Ears(Mutex<Vec<String>>);
+    impl Host for Ears {
+        fn failed(&self, peer: &str, _: &str) {
+            self.0.lock().unwrap().push(peer.to_owned());
+        }
+    }
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let ears = Arc::new(Ears(Mutex::default()));
+    let sa = Service::start(Config {
+        config_dir: a.path().to_owned(),
+        port: 0,
+        name: "a".into(),
+        downloads: a.path().join("downloads"),
+        clipboard: Box::new(FakeClipboard::new(a.path().join("clip"))),
+        discovery: false,
+        host: ears.clone(),
+    })
+    .unwrap();
+    let sb = start(b.path(), 0);
+    pair(a.path(), &sa, b.path(), &sb);
+    drop(sb);
+    std::fs::write(a.path().join("clip"), "lost").unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while ears.0.lock().unwrap().is_empty() && Instant::now() < end {
+        sleep(Duration::from_millis(20));
+    }
+    assert_eq!(*ears.0.lock().unwrap(), ["node"]);
+}

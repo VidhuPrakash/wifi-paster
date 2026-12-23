@@ -37,12 +37,22 @@ object Phone {
 
   fun prefs(context: Context) = context.getSharedPreferences("wifipaster", Context.MODE_PRIVATE)
 
-  /**
-   * Android only lets the focused app read the clipboard. A recent copy is sent. An older one is
-   * only reported, with its time, so that nothing older from another device replaces it.
-   */
+  /** When the app gets the screen, or the person taps the button. */
   fun readClipboard(context: Context, asked: Boolean) {
     if (!running) return
+    io.execute {
+      attempt { submitClipboard(context, asked) }
+      // Always, whatever was on the clipboard: something may have been copied elsewhere.
+      attempt { Core.request("pull") }
+    }
+  }
+
+  /**
+   * Android only lets the focused app read the clipboard; otherwise this finds nothing. A recent
+   * copy is sent. An older one is only reported, with its time, so that nothing older from another
+   * device replaces it. Not for the screen's thread: it may ask another app for the data.
+   */
+  fun submitClipboard(context: Context, asked: Boolean) {
     val clip = context.getSystemService(ClipboardManager::class.java).primaryClip ?: return
     if (clip.itemCount == 0) return
     // What this app put there came from another device or was already sent.
@@ -52,14 +62,8 @@ object Phone {
     val how = if (asked) "again" else if (now - at > 120_000) "seen" else "fresh"
     val secret =
         clip.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true
-    io.execute {
-      // Off the screen's thread: this may ask another app for the data.
-      attempt {
-        val text = clip.getItemAt(0).coerceToText(context)?.toString()
-        if (!text.isNullOrEmpty()) send(text, secret, at, how)
-        Core.request("pull")
-      }
-    }
+    val text = clip.getItemAt(0).coerceToText(context)?.toString()
+    if (!text.isNullOrEmpty()) send(text, secret, at, how)
   }
 
   fun send(text: String, secret: Boolean, at: Long, how: String) {

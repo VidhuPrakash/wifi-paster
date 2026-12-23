@@ -31,7 +31,12 @@ class SyncService : Service() {
   @Volatile private var stopping = false
 
   /** Copies may have happened while the phone slept or was off this network. */
-  private fun pull() = Phone.io.execute { if (Phone.running) Phone.attempt { Core.request("pull") } }
+  private fun pull() =
+      Phone.io.execute {
+        // If the app is opening, let it read the phone's own clipboard first.
+        Thread.sleep(1_500)
+        if (Phone.running) Phone.attempt { Core.request("pull") }
+      }
 
   private val screenOn =
       object : BroadcastReceiver() {
@@ -80,6 +85,8 @@ class SyncService : Service() {
             "downloads" to Phone.incoming(this).path)
         Phone.running = true
         Phone.note = ""
+        // Before anything is fetched: a copy made while we were stopped must not be lost.
+        Phone.attempt { Phone.submitClipboard(this, false) }
         registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON))
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkUp)
         Phone.files.execute { Phone.attempt { Phone.publish(this) } }

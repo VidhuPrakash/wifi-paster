@@ -11,6 +11,7 @@ Copy on one device, paste on another, and send files, over your own Wi-Fi. No cl
     npm install
     npm test        # all tests
     npm run lint    # all checks
+    export ANDROID_HOME=$HOME/Android/Sdk
     npm run apk     # Android app, needs the Android SDK and NDK
 
 The app is written to `apps/mobile/android/app/build/outputs/apk/release/app-release.apk`.

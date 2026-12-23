@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 NDK="${ANDROID_NDK_HOME:-${ANDROID_HOME:-$HOME/Android/Sdk}/ndk/27.1.12297006}"
 BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-API=29
+API=28
 for pair in arm64-v8a:aarch64-linux-android x86_64:x86_64-linux-android; do
   abi=${pair%:*}
   target=${pair#*:}

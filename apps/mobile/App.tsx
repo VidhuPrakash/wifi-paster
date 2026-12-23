@@ -108,9 +108,11 @@ function Screen() {
       return run(Wifi.stop());
     }
     run(
-      PermissionsAndroid.request('android.permission.POST_NOTIFICATIONS').then(
-        () => Wifi.start(),
-      ),
+      // Storage is only asked on Android 9, to save received files.
+      PermissionsAndroid.requestMultiple([
+        'android.permission.POST_NOTIFICATIONS',
+        'android.permission.WRITE_EXTERNAL_STORAGE',
+      ]).then(() => Wifi.start()),
     );
   };
 

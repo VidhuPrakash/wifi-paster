@@ -45,7 +45,7 @@ A file window opens; pick one or more files. To skip the window, or to send a fo
 
 Other commands: `devices`, `remove NAME`, `status`.
 
-## Phone (Android 10 or newer)
+## Phone (Android 9 or newer)
 1. Install the APK, open it, switch it on.
 2. On a computer run `wifipaster pair`. On the phone tap "Pair a device", then "Scan QR".
 

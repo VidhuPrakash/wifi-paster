@@ -4,9 +4,11 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -112,6 +114,7 @@ object Phone {
 
   private fun publishOne(context: Context, root: File, file: File) {
     val folder = file.parentFile!!.relativeTo(root).path
+    if (Build.VERSION.SDK_INT < 29) return publishToFolder(context, folder, file)
     val values =
         ContentValues().apply {
           put(MediaStore.Downloads.DISPLAY_NAME, file.name)
@@ -130,6 +133,25 @@ object Phone {
       resolver.delete(target, null, null)
       throw e
     }
+    file.delete()
+  }
+
+  /** Android 9 has no MediaStore.Downloads: write the file there ourselves, never over another. */
+  @Suppress("DEPRECATION")
+  private fun publishToFolder(context: Context, folder: String, file: File) {
+    val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    val dir = File(downloads, "WifiPaster/$folder").apply { mkdirs() }
+    val dot = if (file.extension.isEmpty()) "" else ".${file.extension}"
+    var target = File(dir, file.name)
+    var n = 2
+    while (target.exists()) target = File(dir, "${file.nameWithoutExtension}-${n++}$dot")
+    try {
+      file.copyTo(target)
+    } catch (e: Exception) {
+      target.delete()
+      throw e
+    }
+    MediaScannerConnection.scanFile(context, arrayOf(target.path), null, null)
     file.delete()
   }
 

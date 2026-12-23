@@ -29,6 +29,8 @@ pub enum Message {
         port: u16,
     },
     Clip(Update),
+    /// Ask for the newest copy. Answered with `Clip` or `Done`.
+    Pull,
     Offer {
         files: Vec<Entry>,
     },
@@ -202,6 +204,32 @@ pub fn pair_connect(
     };
     peer.name = save_peer(dir, &peer)?;
     Ok(peer)
+}
+
+/// Pair using a code shown on another device, at `ip` or wherever it is found.
+pub fn join(
+    me: &Identity,
+    dir: &Path,
+    code: &str,
+    ip: Option<&str>,
+    name: &str,
+    port: u16,
+) -> Result<Peer> {
+    let targets: Vec<SocketAddr> = match ip {
+        Some(ip) => vec![ip
+            .parse()
+            .or_else(|_| format!("{ip}:{port}").parse())
+            .context("the address must look like 192.168.1.20")?],
+        None => crate::discovery::find(Duration::from_secs(3))?,
+    };
+    let mut last = anyhow!("no device found. Try the address shown on the other device");
+    for addr in targets {
+        match pair_connect(me, dir, code, addr, name, port) {
+            Ok(peer) => return Ok(peer),
+            Err(e) => last = e.context(format!("could not pair with {addr}")),
+        }
+    }
+    Err(last)
 }
 
 /// Remember an address heard on the network, only if the device there proves its key.

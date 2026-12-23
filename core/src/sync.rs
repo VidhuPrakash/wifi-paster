@@ -18,6 +18,7 @@ pub struct SyncState {
     stamp: (u64, DeviceId),
     seen: Option<blake3::Hash>,
     current: String,
+    last: Option<Update>,
 }
 
 /// A peer claiming to be further ahead than this is ignored.
@@ -40,6 +41,7 @@ impl SyncState {
             stamp: (0, [0; 32]),
             seen: initial.map(|c| hash(&c.text)),
             current: initial.map(|c| c.text.clone()).unwrap_or_default(),
+            last: None,
         }
     }
 
@@ -61,11 +63,17 @@ impl SyncState {
         }
         let counter = theirs.max(self.stamp.0) + 1;
         self.stamp = (counter, self.device);
-        Some(Update {
+        self.last = Some(Update {
             counter,
             device: self.device,
             text: u.text.clone(),
-        })
+        });
+        self.last.clone()
+    }
+
+    /// The newest copy seen, for a device that was away when it happened.
+    pub fn latest(&self) -> Option<Update> {
+        self.last.clone()
     }
 
     pub fn current(&self) -> &str {
@@ -86,11 +94,12 @@ impl SyncState {
         let counter = now().max(self.stamp.0.saturating_add(1));
         self.stamp = (counter, self.device);
         self.current = clip.text.clone();
-        Some(Update {
+        self.last = Some(Update {
             counter,
             device: self.device,
             text: clip.text.clone(),
-        })
+        });
+        self.last.clone()
     }
 
     /// An update from a peer. Returns what to put on the clipboard, if anything.
@@ -104,6 +113,7 @@ impl SyncState {
         self.stamp = (u.counter, u.device);
         self.seen = Some(hash(&u.text));
         self.current = u.text.clone();
+        self.last = Some(u.clone());
         Some(u.text)
     }
 }

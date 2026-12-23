@@ -1,11 +1,14 @@
 //! File and folder transfer over an encrypted session.
 //! Offer, Accept, then each file as frames followed by its blake3 hash, then Done.
+use crate::identity::{load_peers, Identity};
+use crate::link::connect;
 use crate::link::{Entry, Message, Session, MAX_FRAME};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub type Progress<'a> = &'a mut dyn FnMut(u64, u64);
 
@@ -118,6 +121,19 @@ pub fn send_files(s: &mut Session, paths: &[PathBuf], progress: Progress) -> Res
         bail!("transfer failed");
     }
     Ok(())
+}
+
+/// Send to the paired device called `to`.
+pub fn send_to(dir: &Path, to: &str, paths: &[PathBuf], progress: Progress) -> Result<()> {
+    let me = Identity::load_or_create(dir)?;
+    let peer = load_peers(dir)
+        .into_iter()
+        .find(|p| p.name == to)
+        .with_context(|| format!("no paired device {to:?}"))?;
+    let addr = peer.addr.context("no address known for that device yet")?;
+    let mut session = connect(&me, &peer, addr)?;
+    session.set_timeout(Duration::from_secs(60))?;
+    send_files(&mut session, paths, progress)
 }
 
 /// Removes the staging folder however the transfer ends.

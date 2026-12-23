@@ -1,7 +1,7 @@
 //! The running peer: watches the clipboard, answers other devices.
 use crate::clipboard::ClipboardBackend;
 use crate::identity::{load_peers, set_address, Identity, Peer};
-use crate::link::{accept, connect, learn_address, Message};
+use crate::link::{accept, connect, learn_address, Entry, Message};
 use crate::sync::{SyncState, Update};
 use crate::{discovery, files};
 use anyhow::Result;
@@ -19,6 +19,22 @@ const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
 const MAX_OPEN: usize = 64;
 const MAX_PER_ADDRESS: usize = 16;
 
+/// What the program around the service gets to decide and hear about.
+pub trait Host: Send + Sync {
+    /// Take files offered by a paired device? May block while someone is asked.
+    fn accept(&self, _peer: &str, _files: &[Entry]) -> bool {
+        true
+    }
+    fn progress(&self, _done: u64, _total: u64) {}
+    fn received(&self, peer: &str, saved: &[PathBuf]) {
+        eprintln!("received {} item(s) from {peer}", saved.len());
+    }
+}
+
+/// Paired devices are trusted: a background service cannot prompt.
+pub struct AutoAccept;
+impl Host for AutoAccept {}
+
 pub struct Config {
     pub config_dir: PathBuf,
     /// 0 picks any free port.
@@ -27,6 +43,7 @@ pub struct Config {
     pub downloads: PathBuf,
     pub clipboard: Box<dyn ClipboardBackend>,
     pub discovery: bool,
+    pub host: Arc<dyn Host>,
 }
 
 struct Inner {
@@ -35,6 +52,7 @@ struct Inner {
     name: String,
     port: u16,
     downloads: PathBuf,
+    host: Arc<dyn Host>,
     state: Mutex<(SyncState, Box<dyn ClipboardBackend>)>,
     stop: AtomicBool,
 }
@@ -51,6 +69,7 @@ impl Service {
         let listener = TcpListener::bind(("0.0.0.0", config.port))?;
         let port = listener.local_addr()?.port();
         let initial = config.clipboard.read();
+        let watched = config.clipboard.watched();
         let inner = Arc::new(Inner {
             state: Mutex::new((
                 SyncState::new(me.public, initial.as_ref()),
@@ -61,6 +80,7 @@ impl Service {
             name: config.name,
             port,
             downloads: config.downloads,
+            host: config.host,
             stop: AtomicBool::new(false),
         });
 
@@ -120,7 +140,7 @@ impl Service {
         });
         let watcher = inner.clone();
         let watching = thread::spawn(move || {
-            while !watcher.stop.load(Ordering::SeqCst) {
+            while watched && !watcher.stop.load(Ordering::SeqCst) {
                 watcher.poll();
                 thread::sleep(POLL);
             }
@@ -134,6 +154,23 @@ impl Service {
 
     pub fn port(&self) -> u16 {
         self.inner.port
+    }
+
+    /// Call after changing a clipboard that is not watched.
+    pub fn clipboard_changed(&self) {
+        self.inner.poll();
+    }
+
+    /// Fetch the newest copy from every paired device, e.g. after sleeping.
+    pub fn pull(&self) {
+        for peer in load_peers(&self.inner.dir) {
+            let inner = self.inner.clone();
+            thread::spawn(move || {
+                if let Err(e) = inner.pull_from(&peer) {
+                    eprintln!("could not reach {}: {e:#}", peer.name);
+                }
+            });
+        }
     }
 
     /// Block for as long as the service runs.
@@ -198,6 +235,32 @@ impl Inner {
         Ok(())
     }
 
+    fn pull_from(&self, peer: &Peer) -> Result<()> {
+        let Some(addr) = peer.addr else { return Ok(()) };
+        let mut session = connect(&self.me, peer, addr)?;
+        session.send(&Message::Pull)?;
+        if let Message::Clip(update) = session.recv()? {
+            self.apply(update)?;
+        }
+        Ok(())
+    }
+
+    /// Put a peer's copy on the clipboard if it is newer than ours. False if it is not.
+    fn apply(&self, update: Update) -> Result<bool> {
+        let mut state = self.state.lock().unwrap();
+        let Some(text) = state.0.remote(update) else {
+            return Ok(false);
+        };
+        if let Err(e) = state.1.write(&text) {
+            // Keep what is really on the clipboard from being sent back.
+            if let Some(now) = state.1.read() {
+                state.0.ignore(&now.text);
+            }
+            return Err(e);
+        }
+        Ok(true)
+    }
+
     fn handle(&self, stream: TcpStream) -> Result<()> {
         // Cut off anyone who has not finished the handshake in time, however slowly they send.
         let socket = stream.try_clone()?;
@@ -218,36 +281,31 @@ impl Inner {
         };
         match message {
             Message::Clip(update) => {
-                let mut state = self.state.lock().unwrap();
-                let reply = match state.0.remote(update) {
-                    Some(text) => {
-                        if let Err(e) = state.1.write(&text) {
-                            // Keep what is really on the clipboard from being sent back.
-                            if let Some(now) = state.1.read() {
-                                state.0.ignore(&now.text);
-                            }
-                            return Err(e);
-                        }
-                        Message::Done
-                    }
-                    None => Message::Behind {
-                        counter: state.0.counter(),
-                    },
+                let reply = if self.apply(update)? {
+                    Message::Done
+                } else {
+                    let counter = self.state.lock().unwrap().0.counter();
+                    Message::Behind { counter }
                 };
-                drop(state);
                 session.send(&reply)?;
+            }
+            Message::Pull => {
+                let latest = self.state.lock().unwrap().0.latest();
+                session.send(&latest.map_or(Message::Done, Message::Clip))?;
             }
             Message::Offer { files } => {
                 session.set_timeout(Duration::from_secs(60))?;
-                // Paired devices are trusted: a background service cannot prompt.
+                let accept = self.host.accept(&peer.name, &files);
                 let saved = files::receive_files(
                     &mut session,
                     files,
                     &self.downloads,
-                    true,
-                    &mut |_, _| {},
+                    accept,
+                    &mut |done, total| self.host.progress(done, total),
                 )?;
-                eprintln!("received {} item(s) from {}", saved.len(), peer.name);
+                if accept {
+                    self.host.received(&peer.name, &saved);
+                }
             }
             _ => anyhow::bail!("unexpected request"),
         }

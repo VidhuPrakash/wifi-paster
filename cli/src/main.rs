@@ -3,14 +3,14 @@ mod autostart;
 use anyhow::{anyhow, bail, Context, Result};
 use std::fs;
 use std::io::Write;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::UdpSocket;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use wp_core::clipboard::{ClipboardBackend, FakeClipboard, SystemClipboard};
 use wp_core::identity::{load_peers, remove_peer, Identity};
-use wp_core::service::{Config, Service};
-use wp_core::{discovery, files, link};
+use wp_core::service::{AutoAccept, Config, Service};
+use wp_core::{files, link};
 
 const USAGE: &str = "wifipaster: copy-paste and files between your devices on the same Wi-Fi
 
@@ -112,6 +112,7 @@ fn run() -> Result<()> {
         clipboard,
         discovery: fake.is_none(),
         config_dir: dir,
+        host: std::sync::Arc::new(AutoAccept),
     })?;
     fs::write(ready, "")?;
     service.wait();
@@ -200,28 +201,9 @@ fn join(code: &str, ip: Option<&str>) -> Result<()> {
     }
     let dir = config_dir()?;
     let me = Identity::load_or_create(&dir)?;
-    let targets: Vec<SocketAddr> = match ip {
-        Some(ip) => vec![ip
-            .parse()
-            .or_else(|_| {
-                format!("{ip}:{}", port()?)
-                    .parse()
-                    .map_err(anyhow::Error::from)
-            })
-            .context("--ip must look like 192.168.1.20")?],
-        None => discovery::find(Duration::from_secs(3))?,
-    };
-    let mut last = anyhow!("no device found. Try --ip with the address shown on the other device");
-    for addr in targets {
-        match link::pair_connect(&me, &dir, code, addr, &name(), port()?) {
-            Ok(peer) => {
-                println!("paired with {}", peer.name);
-                return Ok(());
-            }
-            Err(e) => last = e.context(format!("could not pair with {addr}")),
-        }
-    }
-    Err(last)
+    let peer = link::join(&me, &dir, code, ip, &name(), port()?)?;
+    println!("paired with {}", peer.name);
+    Ok(())
 }
 
 fn send(args: &[String]) -> Result<()> {
@@ -231,19 +213,10 @@ fn send(args: &[String]) -> Result<()> {
     if flag != "--to" || paths.is_empty() {
         bail!("usage: send FILE... --to NAME");
     }
-    let dir = config_dir()?;
-    let me = Identity::load_or_create(&dir)?;
-    let peer = load_peers(&dir)
-        .into_iter()
-        .find(|p| &p.name == to)
-        .with_context(|| format!("no paired device {to:?}"))?;
-    let addr = peer.addr.context("no address known for that device yet")?;
-    let mut session = link::connect(&me, &peer, addr)?;
-    session.set_timeout(Duration::from_secs(60))?;
     let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
     let started = Instant::now();
     let (mut shown, mut bytes) = (u64::MAX, 0);
-    files::send_files(&mut session, &paths, &mut |done, total| {
+    files::send_to(&config_dir()?, to, &paths, &mut |done, total| {
         bytes = total;
         let percent = done * 100 / total.max(1);
         if percent != shown {

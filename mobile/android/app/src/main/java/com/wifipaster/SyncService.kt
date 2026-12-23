@@ -1,0 +1,197 @@
+package com.wifipaster
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import java.io.File
+import org.json.JSONObject
+
+private const val ANSWER = "com.wifipaster.ANSWER"
+private const val QUIET = "sync"
+private const val LOUD = "offers"
+
+/** Keeps this phone reachable while switched on. */
+class SyncService : Service() {
+  private lateinit var multicast: WifiManager.MulticastLock
+  private lateinit var awake: PowerManager.WakeLock
+  @Volatile private var stopping = false
+
+  /** Copies may have happened while the phone slept or was off this network. */
+  private fun pull() = Phone.io.execute { if (Phone.running) Phone.attempt { Core.request("pull") } }
+
+  private val screenOn =
+      object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+          pull()
+        }
+      }
+  private val networkUp =
+      object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+          pull()
+        }
+      }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onCreate() {
+    val notifications = getSystemService(NotificationManager::class.java)
+    notifications.createNotificationChannel(
+        NotificationChannel(QUIET, "Sync is on", NotificationManager.IMPORTANCE_LOW))
+    notifications.createNotificationChannel(
+        NotificationChannel(LOUD, "Incoming files", NotificationManager.IMPORTANCE_HIGH))
+    val on = notice(QUIET, "WifiPaster is on", "Copy and files sync with your paired devices")
+    if (Build.VERSION.SDK_INT >= 29) {
+      startForeground(1, on.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+    } else {
+      startForeground(1, on.build())
+    }
+
+    multicast =
+        applicationContext.getSystemService(WifiManager::class.java).createMulticastLock("wifipaster")
+    multicast.acquire()
+    awake =
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wifipaster:transfer")
+    awake.setReferenceCounted(false)
+
+    Phone.io.execute {
+      Phone.attempt {
+        Phone.incoming(this).deleteRecursively() // half-finished transfers
+        File(cacheDir, "outbox").deleteRecursively()
+        Core.request(
+            "start",
+            "dir" to filesDir.path,
+            "name" to Build.MODEL,
+            "downloads" to Phone.incoming(this).path)
+        Phone.running = true
+        Phone.note = ""
+        Phone.sharedText?.let {
+          Phone.sharedText = null
+          Phone.send(it, false)
+        }
+        registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON))
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkUp)
+        listen()
+      }
+    }
+  }
+
+  private fun listen() {
+    while (!stopping) {
+      Phone.attempt { handle(Core.request("next", "ms" to 500)) }
+    }
+  }
+
+  private fun handle(event: JSONObject) {
+    val notifications = getSystemService(NotificationManager::class.java)
+    when (event.optString("t")) {
+      "clip" -> Phone.writeClipboard(this, event.getString("text"))
+      "offer" -> {
+        Phone.offer = event
+        notifications.notify(2, offerNotice(event))
+      }
+      "answered" -> {
+        Phone.offer = null
+        notifications.cancel(2)
+      }
+      "progress" -> {
+        val percent = event.getInt("percent")
+        Phone.percent = if (percent >= 100) null else percent
+        awake.acquire(30_000) // renewed while data keeps moving
+      }
+      "received" -> {
+        val paths = event.getJSONArray("paths")
+        val saved = List(paths.length()) { File(paths.getString(it)) }
+        Phone.publish(this, saved)
+        Phone.percent = null
+        Phone.note = "Saved to Downloads/WifiPaster from ${event.getString("peer")}"
+        notifications.notify(3, notice(LOUD, "File received", Phone.note).build())
+      }
+    }
+  }
+
+  private fun notice(channel: String, title: String, text: String): Notification.Builder {
+    val open =
+        PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+    return Notification.Builder(this, channel)
+        .setSmallIcon(android.R.drawable.stat_notify_sync)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setContentIntent(open)
+  }
+
+  private fun offerNotice(offer: JSONObject): Notification {
+    val id = offer.getLong("id")
+    fun button(title: String, accept: Boolean): Notification.Action {
+      val intent =
+          Intent(this, SyncService::class.java)
+              .setAction(ANSWER)
+              .putExtra("id", id)
+              .putExtra("accept", accept)
+      val pending =
+          PendingIntent.getService(
+              this,
+              if (accept) 1 else 2,
+              intent,
+              PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+      return Notification.Action.Builder(null, title, pending).build()
+    }
+    val text = "${offer.getInt("files")} file(s), ${offer.getLong("bytes") / 1_000_000} MB"
+    return notice(LOUD, "${offer.getString("peer")} wants to send", text)
+        .addAction(button("Accept", true))
+        .addAction(button("Decline", false))
+        .build()
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ANSWER) {
+      answer(intent.getLongExtra("id", 0), intent.getBooleanExtra("accept", false))
+    }
+    return START_STICKY
+  }
+
+  override fun onDestroy() {
+    stopping = true
+    Phone.running = false
+    Phone.offer = null
+    Phone.percent = null
+    runCatching { unregisterReceiver(screenOn) }
+    runCatching {
+      getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkUp)
+    }
+    multicast.release()
+    Phone.io.execute { Phone.attempt { Core.request("stop") } }
+  }
+
+  companion object {
+    fun start(context: Context) {
+      Phone.prefs(context).edit().putBoolean("on", true).apply()
+      context.startForegroundService(Intent(context, SyncService::class.java))
+    }
+
+    fun stop(context: Context) {
+      Phone.prefs(context).edit().putBoolean("on", false).apply()
+      context.stopService(Intent(context, SyncService::class.java))
+    }
+
+    fun answer(id: Long, accept: Boolean) {
+      Phone.offer = null
+      Phone.io.execute { Phone.attempt { Core.request("answer", "id" to id, "accept" to accept) } }
+    }
+  }
+}

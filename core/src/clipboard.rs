@@ -1,4 +1,6 @@
-use anyhow::{anyhow, Result};
+#[cfg(not(target_os = "android"))]
+use anyhow::anyhow;
+use anyhow::Result;
 #[cfg(not(target_os = "android"))]
 use clipboard_rs::{Clipboard, ClipboardContext};
 use std::path::PathBuf;

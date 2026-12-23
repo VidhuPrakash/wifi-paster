@@ -97,15 +97,23 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        // Your own key, set in ~/.gradle/gradle.properties (see README). Never in the repo.
+        if (findProperty('WIFIPASTER_STORE_FILE')) {
+            release {
+                storeFile file(findProperty('WIFIPASTER_STORE_FILE'))
+                storePassword findProperty('WIFIPASTER_STORE_PASSWORD')
+                keyAlias findProperty('WIFIPASTER_KEY_ALIAS')
+                keyPassword findProperty('WIFIPASTER_KEY_PASSWORD')
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Without your key the build still works, signed with the debug key.
+            signingConfig signingConfigs.findByName('release') ?: signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }

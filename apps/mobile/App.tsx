@@ -6,7 +6,6 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -54,12 +53,39 @@ function Button({
     <Pressable
       accessibilityRole="button"
       onPress={onPress}
-      style={[styles.button, quiet && styles.quiet]}
+      style={({ pressed }) => [
+        styles.button,
+        quiet && styles.quiet,
+        pressed && styles.pressed,
+      ]}
     >
-      <Text style={[styles.buttonText, quiet && styles.quietText]}>
-        {title}
-      </Text>
+      <Text style={styles.buttonText}>{title}</Text>
     </Pressable>
+  );
+}
+
+function Power({ on, onPress }: { on: boolean; onPress: () => void }) {
+  return (
+    <View style={styles.powerBox}>
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityState={{ checked: on }}
+        accessibilityLabel="Sync"
+        onPress={onPress}
+        style={({ pressed }) => [
+          styles.power,
+          on && styles.powerOn,
+          pressed && styles.pressed,
+        ]}
+      >
+        <View style={[styles.ring, !on && styles.ringOff]} />
+        <View style={[styles.stem, on && styles.stemOn]} />
+      </Pressable>
+      <Text style={styles.status}>{on ? 'Sync is on' : 'Sync is off'}</Text>
+      <Text style={styles.note}>
+        {on ? 'Tap to turn off' : 'Tap to sync with your devices'}
+      </Text>
+    </View>
   );
 }
 
@@ -154,26 +180,14 @@ function Screen() {
 
   return (
     <SafeAreaView style={styles.screen}>
-      <StatusBar barStyle="dark-content" />
+      <StatusBar barStyle="light-content" />
       <ScrollView
         contentContainerStyle={styles.body}
         keyboardShouldPersistTaps="handled"
       >
-        <View style={styles.header}>
-          <Text style={styles.title}>WifiPaster</Text>
-          <Switch
-            value={state.on}
-            onValueChange={turn}
-            accessibilityLabel="Sync on"
-          />
-        </View>
-
-        {!!error && <Text style={styles.error}>{error}</Text>}
-        {!!state.note && <Text style={styles.note}>{state.note}</Text>}
-
-        {!state.on && (
-          <Text style={styles.note}>Switch on to sync with your devices.</Text>
-        )}
+        <Text style={styles.title} accessibilityRole="header">
+          WifiPaster
+        </Text>
 
         {offer && (
           <View style={styles.card}>
@@ -195,6 +209,11 @@ function Screen() {
           </View>
         )}
 
+        <Power on={state.on} onPress={() => turn(!state.on)} />
+
+        {!!error && <Text style={styles.error}>{error}</Text>}
+        {!!state.note && <Text style={styles.note}>{state.note}</Text>}
+
         {state.percent !== null && (
           <View
             style={styles.bar}
@@ -211,7 +230,7 @@ function Screen() {
                 <Text style={styles.strong}>
                   Send this text to your devices?
                 </Text>
-                <Text style={styles.note} numberOfLines={3}>
+                <Text style={styles.cardText} numberOfLines={3}>
                   {state.sharedText}
                 </Text>
                 <Button
@@ -246,7 +265,10 @@ function Screen() {
                   accessibilityRole="button"
                   accessibilityLabel={`Send files to ${name}`}
                   accessibilityHint="Hold to remove"
-                  style={styles.device}
+                  style={({ pressed }) => [
+                    styles.device,
+                    pressed && styles.pressed,
+                  ]}
                   onPress={() => run(Wifi.send(name))}
                   onLongPress={() => forget(name)}
                 >
@@ -260,30 +282,37 @@ function Screen() {
                   </Text>
                 </Pressable>
               ))}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: pairing }}
+                style={({ pressed }) => [
+                  styles.device,
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => {
+                  setPairing(!pairing);
+                  setMine(null);
+                }}
+              >
+                <View style={[styles.circle, styles.add]}>
+                  <Text style={styles.initial}>{pairing ? '×' : '+'}</Text>
+                </View>
+                <Text style={styles.deviceName}>
+                  {pairing ? 'Close' : 'Pair'}
+                </Text>
+              </Pressable>
             </View>
             <Text style={styles.note}>
               {state.devices.length
                 ? 'Tap a device to send files. Hold to remove it.'
-                : 'No devices yet. Pair one.'}
+                : 'No devices yet. Tap Pair to add your computer.'}
             </Text>
-
-            <Button
-              title="Send my clipboard"
-              onPress={() => run(Wifi.sendClipboard())}
-            />
-            <Button
-              title={pairing ? 'Close pairing' : 'Pair a device'}
-              quiet
-              onPress={() => {
-                setPairing(!pairing);
-                setMine(null);
-              }}
-            />
 
             {pairing && (
               <View style={styles.card}>
-                <Text style={styles.note}>
-                  On a computer run `wifipaster pair`, then scan what it shows.
+                <Text style={styles.cardText}>
+                  1. On your computer run: wifipaster pair{'\n'}
+                  2. Scan the code it shows.
                 </Text>
                 <Button title="Scan QR" onPress={scan} />
                 <TextInput
@@ -291,6 +320,7 @@ function Screen() {
                   value={code}
                   onChangeText={setCode}
                   placeholder="Or type the code"
+                  placeholderTextColor={MUTED}
                   autoCapitalize="characters"
                   autoCorrect={false}
                 />
@@ -299,6 +329,7 @@ function Screen() {
                   value={address}
                   onChangeText={setAddress}
                   placeholder="Address (only if not found)"
+                  placeholderTextColor={MUTED}
                   keyboardType="numbers-and-punctuation"
                 />
                 <Button
@@ -322,6 +353,11 @@ function Screen() {
                 )}
               </View>
             )}
+
+            <Button
+              title="Send my clipboard"
+              onPress={() => run(Wifi.sendClipboard())}
+            />
           </>
         )}
       </ScrollView>
@@ -337,54 +373,102 @@ export default function App() {
   );
 }
 
-const INK = '#16202a';
-const ACCENT = '#0b6e4f';
+const BG = '#101418';
+const SURFACE = '#1f2933';
+const INK = '#eef2f5';
+const MUTED = '#a9b6c4';
+// Dark enough for white button text (5.2:1).
+const ACCENT = '#2563eb';
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#f6f7f5' },
-  body: { padding: 20, gap: 14 },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
+  screen: { flex: 1, backgroundColor: BG },
+  body: { padding: 20, gap: 14, flexGrow: 1 },
+  title: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: INK,
+    textAlign: 'center',
   },
-  title: { fontSize: 26, fontWeight: '700', color: INK },
-  note: { fontSize: 14, color: '#55606b' },
-  error: { fontSize: 14, color: '#a4232a' },
+  note: { fontSize: 14, color: MUTED, textAlign: 'center' },
+  error: { fontSize: 14, color: '#ff9a9f', textAlign: 'center' },
   strong: { fontSize: 16, fontWeight: '600', color: INK },
-  card: { backgroundColor: '#fff', borderRadius: 14, padding: 16, gap: 10 },
+  cardText: { fontSize: 14, lineHeight: 22, color: MUTED },
+  card: { backgroundColor: SURFACE, borderRadius: 16, padding: 16, gap: 10 },
+  pressed: { opacity: 0.7 },
+  powerBox: { alignItems: 'center', gap: 4, marginVertical: 16 },
+  power: {
+    width: 144,
+    height: 144,
+    borderRadius: 72,
+    backgroundColor: SURFACE,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 14,
+  },
+  powerOn: { backgroundColor: ACCENT, elevation: 10, shadowColor: ACCENT },
+  ring: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    borderWidth: 6,
+    borderColor: INK,
+  },
+  ringOff: { borderColor: MUTED },
+  // Breaks the ring at the top to make the power sign.
+  stem: {
+    position: 'absolute',
+    top: 36,
+    width: 18,
+    height: 36,
+    borderLeftWidth: 6,
+    borderRightWidth: 6,
+    borderColor: SURFACE,
+    backgroundColor: MUTED,
+  },
+  stemOn: { borderColor: ACCENT, backgroundColor: INK },
+  status: { fontSize: 18, fontWeight: '700', color: INK },
   button: {
     backgroundColor: ACCENT,
-    borderRadius: 12,
-    padding: 14,
+    borderRadius: 14,
+    padding: 15,
     alignItems: 'center',
   },
   buttonText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  quiet: { backgroundColor: '#e3e8e5' },
-  quietText: { color: INK },
-  devices: { flexDirection: 'row', flexWrap: 'wrap', gap: 18 },
-  device: { width: 88, alignItems: 'center', gap: 6 },
+  quiet: { backgroundColor: '#34414e' },
+  devices: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 18,
+  },
+  device: { width: 80, alignItems: 'center', gap: 6 },
   circle: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: ACCENT,
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: SURFACE,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  initial: { color: '#fff', fontSize: 28, fontWeight: '700' },
+  add: {
+    backgroundColor: 'transparent',
+    borderWidth: 2,
+    borderStyle: 'dashed',
+    borderColor: '#66778a',
+  },
+  initial: { color: INK, fontSize: 26, fontWeight: '700' },
   deviceName: { fontSize: 13, color: INK },
   bar: {
     height: 8,
     borderRadius: 4,
-    backgroundColor: '#e3e8e5',
+    backgroundColor: SURFACE,
     overflow: 'hidden',
   },
-  fill: { height: 8, backgroundColor: ACCENT },
+  fill: { height: 8, backgroundColor: '#60a5fa' },
   input: {
     borderWidth: 1,
-    borderColor: '#c7cfca',
-    borderRadius: 10,
+    borderColor: '#66778a',
+    borderRadius: 12,
     padding: 12,
     color: INK,
   },

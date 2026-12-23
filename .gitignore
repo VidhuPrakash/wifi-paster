@@ -2,3 +2,4 @@ target/
 .superpowers/
 node_modules/
 .turbo/
+.front-pick/

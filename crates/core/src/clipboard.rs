@@ -19,7 +19,7 @@ pub trait ClipboardBackend: Send {
     fn alive(&self) -> bool {
         true
     }
-    /// False if changes are announced with `Service::clipboard_changed` instead of polled.
+    /// False if copies are handed to `Service::copied` instead of polled.
     fn watched(&self) -> bool {
         true
     }
@@ -27,7 +27,7 @@ pub trait ClipboardBackend: Send {
 
 type OnWrite = dyn Fn(&str) + Send + Sync;
 
-/// Clipboard the host app pushes into, for phones: the system will not let us watch it.
+/// Write-only clipboard for phones: the system will not let us watch it.
 #[derive(Clone)]
 pub struct PushClipboard {
     slot: Arc<Mutex<Option<Clip>>>,
@@ -42,8 +42,7 @@ impl PushClipboard {
         }
     }
 
-    /// What the phone's clipboard holds now.
-    pub fn set(&self, clip: Clip) {
+    fn set(&self, clip: Clip) {
         *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(clip);
     }
 }

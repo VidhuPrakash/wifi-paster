@@ -80,8 +80,24 @@ impl SyncState {
         &self.current
     }
 
+    /// After a restart: nothing up to `counter` is news.
+    pub fn restore(&mut self, counter: u64) {
+        self.stamp = (counter, [0xff; 32]);
+    }
+
+    /// Send the current text again even though it was already seen.
+    pub fn forget(&mut self) {
+        self.seen = None;
+    }
+
     /// A clipboard read on this device. Returns what to send, if anything.
     pub fn local(&mut self, clip: &Clip) -> Option<Update> {
+        // Wall clock keeps the counter ahead after a restart.
+        self.local_at(clip, now())
+    }
+
+    /// Like `local`, for a copy made at `at` (milliseconds since 1970).
+    pub fn local_at(&mut self, clip: &Clip, at: u64) -> Option<Update> {
         let h = hash(&clip.text);
         if self.seen == Some(h) {
             return None;
@@ -90,8 +106,7 @@ impl SyncState {
         if clip.secret || clip.text.len() > MAX_TEXT {
             return None;
         }
-        // Wall clock keeps the counter ahead after a restart.
-        let counter = now().max(self.stamp.0.saturating_add(1));
+        let counter = at.min(now()).max(self.stamp.0.saturating_add(1));
         self.stamp = (counter, self.device);
         self.current = clip.text.clone();
         self.last = Some(Update {

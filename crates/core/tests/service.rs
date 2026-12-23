@@ -6,7 +6,7 @@ use wp_core::clipboard::{Clip, FakeClipboard, PushClipboard};
 use wp_core::files::send_to;
 use wp_core::identity::Identity;
 use wp_core::link::{new_pairing_code, pair_connect};
-use wp_core::service::{AutoAccept, Config, Host, Service};
+use wp_core::service::{AutoAccept, Config, Host, How, Service};
 
 fn start(dir: &Path, port: u16) -> Service {
     Service::start(Config {
@@ -122,30 +122,51 @@ fn pair(a: &Path, sa: &Service, b: &Path, sb: &Service) {
     pair_connect(&me, a, &code, addr, "a", sa.port()).unwrap();
 }
 
-#[test]
-fn pushed_clipboard_sends_and_receives_without_polling() {
-    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let written: Arc<Mutex<Vec<String>>> = Arc::default();
-    let log = written.clone();
-    let phone = PushClipboard::new(move |t| log.lock().unwrap().push(t.to_owned()));
-    let sa = Service::start(Config {
-        config_dir: a.path().to_owned(),
+fn text(t: &str) -> Clip {
+    Clip {
+        text: t.into(),
+        secret: false,
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+fn phone(dir: &Path, written: Arc<Mutex<Vec<String>>>) -> Service {
+    Service::start(Config {
+        config_dir: dir.to_owned(),
         port: 0,
         name: "phone".into(),
-        downloads: a.path().join("downloads"),
-        clipboard: Box::new(phone.clone()),
+        downloads: dir.join("downloads"),
+        clipboard: Box::new(PushClipboard::new(move |t| {
+            written.lock().unwrap().push(t.to_owned())
+        })),
         discovery: false,
         host: Arc::new(AutoAccept),
     })
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn a_pushed_clipboard_sends_resends_and_receives() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let written: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sa = phone(a.path(), written.clone());
     let sb = start(b.path(), 0);
     pair(a.path(), &sa, b.path(), &sb);
 
-    phone.set(Clip {
-        text: "from phone".into(),
-        secret: false,
-    });
-    sa.clipboard_changed();
+    sa.copied(text("from phone"), now_ms(), How::Fresh);
+    assert!(wait_for(b.path(), "from phone"));
+
+    // Lost on the other side: only an explicit resend brings it back.
+    std::fs::remove_file(b.path().join("clip")).unwrap();
+    sa.copied(text("from phone"), now_ms(), How::Fresh);
+    assert!(!wait_for(b.path(), "from phone"));
+    sa.copied(text("from phone"), now_ms(), How::Again);
     assert!(wait_for(b.path(), "from phone"));
 
     std::fs::write(b.path().join("clip"), "from pc").unwrap();
@@ -154,6 +175,36 @@ fn pushed_clipboard_sends_and_receives_without_polling() {
         sleep(Duration::from_millis(20));
     }
     assert_eq!(*written.lock().unwrap(), ["from pc"]);
+}
+
+#[test]
+fn an_older_copy_elsewhere_does_not_replace_what_the_phone_copied_later() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let written: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sa = phone(a.path(), written.clone());
+    let sb = start(b.path(), 0);
+    pair(a.path(), &sa, b.path(), &sb);
+    let port = sa.port();
+    drop(sa);
+    std::fs::write(b.path().join("clip"), "computer, first").unwrap();
+    sleep(Duration::from_millis(400));
+    let sa = Service::start(Config {
+        config_dir: a.path().to_owned(),
+        port,
+        name: "phone".into(),
+        downloads: a.path().join("downloads"),
+        clipboard: Box::new(PushClipboard::new({
+            let written = written.clone();
+            move |t| written.lock().unwrap().push(t.to_owned())
+        })),
+        discovery: false,
+        host: Arc::new(AutoAccept),
+    })
+    .unwrap();
+    sa.copied(text("phone, later"), now_ms(), How::Seen);
+    sa.pull();
+    sleep(Duration::from_millis(600));
+    assert!(written.lock().unwrap().is_empty());
 }
 
 #[test]

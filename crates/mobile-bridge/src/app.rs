@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use wp_core::clipboard::{Clip, PushClipboard};
 use wp_core::identity::{load_peers, remove_peer, Identity};
 use wp_core::link::{join, new_pairing_code, Entry};
-use wp_core::service::{Config, Host, Service};
+use wp_core::service::{Config, Host, How, Service};
 
 pub const PORT: u16 = 47823;
 /// The sender gives up after 60 s, so an unanswered offer is declined before that.
@@ -49,6 +49,11 @@ impl Bus {
 
     pub fn next(&self, wait: Duration) -> Option<String> {
         lock(&self.rx).recv_timeout(wait).ok()
+    }
+
+    /// Forget events left over from an earlier run.
+    pub fn clear(&self) {
+        while self.next(Duration::ZERO).is_some() {}
     }
 
     pub fn answer(&self, id: u64, accept: bool) {
@@ -105,7 +110,6 @@ pub fn qr(text: &str) -> Result<String> {
 
 struct Running {
     service: Service,
-    clipboard: PushClipboard,
     dir: PathBuf,
     name: String,
 }
@@ -134,6 +138,7 @@ fn start(request: &Value) -> Result<()> {
     }
     let dir = PathBuf::from(text(request, "dir")?);
     let name = text(request, "name")?.to_owned();
+    bus().clear();
     let events = bus();
     let clipboard = PushClipboard::new(move |t| events.emit(json!({"t": "clip", "text": t})));
     let service = Service::start(Config {
@@ -141,16 +146,11 @@ fn start(request: &Value) -> Result<()> {
         port: PORT,
         name: name.clone(),
         downloads: text(request, "downloads")?.into(),
-        clipboard: Box::new(clipboard.clone()),
+        clipboard: Box::new(clipboard),
         discovery: true,
         host: bus(),
     })?;
-    *slot = Some(Arc::new(Running {
-        service,
-        clipboard,
-        dir,
-        name,
-    }));
+    *slot = Some(Arc::new(Running { service, dir, name }));
     Ok(())
 }
 
@@ -176,12 +176,17 @@ pub fn call(request: &Value) -> Result<Value> {
             done
         }
         "clipboard" => {
-            let app = running()?;
-            app.clipboard.set(Clip {
+            let clip = Clip {
                 text: text(request, "text")?.to_owned(),
                 secret: request["secret"].as_bool().unwrap_or(true),
-            });
-            app.service.clipboard_changed();
+            };
+            let how = match request["how"].as_str() {
+                Some("again") => How::Again,
+                Some("seen") => How::Seen,
+                _ => How::Fresh,
+            };
+            let at = request["at"].as_u64().unwrap_or(u64::MAX);
+            running()?.service.copied(clip, at, how);
             done
         }
         "pull" => {
@@ -198,10 +203,14 @@ pub fn call(request: &Value) -> Result<Value> {
             done
         }
         "pair" => {
-            let app = running()?;
-            let me = Identity::load_or_create(&app.dir)?;
+            // Do not hold the service while on the network, or "stop" cannot close it.
+            let (dir, name) = {
+                let app = running()?;
+                (app.dir.clone(), app.name.clone())
+            };
+            let me = Identity::load_or_create(&dir)?;
             let ip = request["ip"].as_str().filter(|s| !s.is_empty());
-            let peer = join(&me, &app.dir, text(request, "code")?, ip, &app.name, PORT)?;
+            let peer = join(&me, &dir, text(request, "code")?, ip, &name, PORT)?;
             json!({ "name": peer.name })
         }
         "code" => {
@@ -212,7 +221,7 @@ pub fn call(request: &Value) -> Result<Value> {
             json!({ "code": code, "qr": qr(&link)? })
         }
         "send" => {
-            let app = running()?;
+            let dir = running()?.dir.clone();
             let paths: Vec<PathBuf> = request["paths"]
                 .as_array()
                 .context("missing paths")?
@@ -220,7 +229,7 @@ pub fn call(request: &Value) -> Result<Value> {
                 .filter_map(|p| p.as_str().map(PathBuf::from))
                 .collect();
             let events = bus();
-            wp_core::files::send_to(&app.dir, text(request, "to")?, &paths, &mut |a, b| {
+            wp_core::files::send_to(&dir, text(request, "to")?, &paths, &mut |a, b| {
                 events.progress(a, b)
             })?;
             done

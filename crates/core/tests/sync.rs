@@ -109,3 +109,39 @@ fn catch_up_does_not_beat_a_peer_that_is_simply_newer() {
     std::thread::sleep(std::time::Duration::from_millis(5));
     assert!(a.catch_up(newer, &u).is_none());
 }
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+fn at(counter: u64, text: &str) -> wp_core::sync::Update {
+    wp_core::sync::Update {
+        counter,
+        device: [9; 32],
+        text: text.into(),
+    }
+}
+
+#[test]
+fn a_copy_is_stamped_with_when_it_was_made() {
+    let mut s = wp_core::sync::SyncState::new([1; 32], None);
+    let made = now_ms() - 300_000;
+    let mine = wp_core::clipboard::Clip {
+        text: "mine".into(),
+        secret: false,
+    };
+    assert_eq!(s.local_at(&mine, made).unwrap().counter, made);
+    assert!(s.remote(at(made - 1, "older")).is_none());
+    assert!(s.remote(at(made + 1, "newer")).is_some());
+}
+
+#[test]
+fn a_restart_does_not_accept_what_was_already_seen() {
+    let mut s = wp_core::sync::SyncState::new([1; 32], None);
+    s.restore(1000);
+    assert!(s.remote(at(1000, "seen before")).is_none());
+    assert!(s.remote(at(1001, "new")).is_some());
+}

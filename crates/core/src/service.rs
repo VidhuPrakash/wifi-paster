@@ -1,5 +1,5 @@
 //! The running peer: watches the clipboard, answers other devices.
-use crate::clipboard::ClipboardBackend;
+use crate::clipboard::{Clip, ClipboardBackend};
 use crate::identity::{load_peers, set_address, Identity, Peer};
 use crate::link::{accept, connect, learn_address, Entry, Message};
 use crate::sync::{SyncState, Update};
@@ -11,7 +11,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
 
 const POLL: Duration = Duration::from_millis(100);
 /// Limits on connections that have not yet proved who they are.
@@ -26,14 +32,28 @@ pub trait Host: Send + Sync {
         true
     }
     fn progress(&self, _done: u64, _total: u64) {}
-    /// A copy made here did not reach a device.
+    /// A copy did not reach a device, or files from it did not arrive.
     fn failed(&self, peer: &str, why: &str) {
-        eprintln!("could not reach {peer}: {why}");
+        eprintln!("problem with {peer}: {why}");
     }
     fn received(&self, peer: &str, saved: &[PathBuf]) {
         eprintln!("received {} item(s) from {peer}", saved.len());
     }
 }
+
+/// What to do with a copy handed to `Service::copied`.
+#[derive(Clone, Copy)]
+pub enum How {
+    /// Send it if it is new.
+    Fresh,
+    /// Only remember it, so that nothing older replaces it.
+    Seen,
+    /// Send it even if it was sent before.
+    Again,
+}
+
+/// A copy fetched later than this after it was made may be older than one we cannot see.
+const PULL_MAX_AGE: u64 = 10 * 60 * 1000;
 
 /// Paired devices are trusted: a background service cannot prompt.
 pub struct AutoAccept;
@@ -74,11 +94,15 @@ impl Service {
         let port = listener.local_addr()?.port();
         let initial = config.clipboard.read();
         let watched = config.clipboard.watched();
+        let mut sync = SyncState::new(me.public, initial.as_ref());
+        if let Some(counter) = std::fs::read_to_string(config.config_dir.join("stamp"))
+            .ok()
+            .and_then(|s| s.parse().ok())
+        {
+            sync.restore(counter);
+        }
         let inner = Arc::new(Inner {
-            state: Mutex::new((
-                SyncState::new(me.public, initial.as_ref()),
-                config.clipboard,
-            )),
+            state: Mutex::new((sync, config.clipboard)),
             me,
             dir: config.config_dir,
             name: config.name,
@@ -160,9 +184,20 @@ impl Service {
         self.inner.port
     }
 
-    /// Call after changing a clipboard that is not watched.
-    pub fn clipboard_changed(&self) {
-        self.inner.poll();
+    /// A copy made on a clipboard that is not watched, at `at` (milliseconds since 1970).
+    pub fn copied(&self, clip: Clip, at: u64, how: How) {
+        let update = {
+            let mut state = self.inner.state.lock().unwrap();
+            if matches!(how, How::Again) {
+                state.0.forget();
+            }
+            let update = state.0.local_at(&clip, at);
+            self.inner.remember(&state.0);
+            update
+        };
+        if let (Some(update), How::Fresh | How::Again) = (update, how) {
+            self.inner.send_to_all(update);
+        }
     }
 
     /// Fetch the newest copy from every paired device, e.g. after sleeping.
@@ -211,9 +246,23 @@ impl Inner {
                 std::process::exit(1);
             }
             let Some(clip) = clip else { return };
-            state.0.local(&clip)
+            let update = state.0.local(&clip);
+            if update.is_some() {
+                self.remember(&state.0);
+            }
+            update
         };
-        let Some(update) = update else { return };
+        if let Some(update) = update {
+            self.send_to_all(update);
+        }
+    }
+
+    /// So a restart does not take an old copy for a new one.
+    fn remember(&self, state: &SyncState) {
+        let _ = std::fs::write(self.dir.join("stamp"), state.counter().to_string());
+    }
+
+    fn send_to_all(self: &Arc<Self>, update: Update) {
         for peer in load_peers(&self.dir) {
             let (inner, update) = (self.clone(), update.clone());
             thread::spawn(move || {
@@ -244,7 +293,9 @@ impl Inner {
         let mut session = connect(&self.me, peer, addr)?;
         session.send(&Message::Pull)?;
         if let Message::Clip(update) = session.recv()? {
-            self.apply(update)?;
+            if update.counter.saturating_add(PULL_MAX_AGE) > now_ms() {
+                self.apply(update)?;
+            }
         }
         Ok(())
     }
@@ -262,6 +313,7 @@ impl Inner {
             }
             return Err(e);
         }
+        self.remember(&state.0);
         Ok(true)
     }
 
@@ -306,7 +358,8 @@ impl Inner {
                     &self.downloads,
                     accept,
                     &mut |done, total| self.host.progress(done, total),
-                )?;
+                )
+                .inspect_err(|e| self.host.failed(&peer.name, &format!("{e:#}")))?;
                 if accept {
                     self.host.received(&peer.name, &saved);
                 }

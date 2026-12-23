@@ -215,18 +215,25 @@ pub fn join(
     name: &str,
     port: u16,
 ) -> Result<Peer> {
-    let targets: Vec<SocketAddr> = match ip {
-        Some(ip) => vec![ip
+    let mut last = anyhow!("no device found. Try the address shown on the other device");
+    let mut try_at = |addr| {
+        pair_connect(me, dir, code, addr, name, port)
+            .map_err(|e| last = e.context(format!("could not pair with {addr}")))
+            .ok()
+    };
+    if let Some(ip) = ip {
+        let addr = ip
             .parse()
             .or_else(|_| format!("{ip}:{port}").parse())
-            .context("the address must look like 192.168.1.20")?],
-        None => crate::discovery::find(Duration::from_secs(3))?,
-    };
-    let mut last = anyhow!("no device found. Try the address shown on the other device");
-    for addr in targets {
-        match pair_connect(me, dir, code, addr, name, port) {
-            Ok(peer) => return Ok(peer),
-            Err(e) => last = e.context(format!("could not pair with {addr}")),
+            .context("the address must look like 192.168.1.20")?;
+        if let Some(peer) = try_at(addr) {
+            return Ok(peer);
+        }
+    }
+    // A scanned address can be wrong (VPN, two networks), so search too.
+    for addr in crate::discovery::find(Duration::from_secs(3))? {
+        if let Some(peer) = try_at(addr) {
+            return Ok(peer);
         }
     }
     Err(last)
